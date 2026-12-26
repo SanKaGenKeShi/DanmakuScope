@@ -41,6 +41,7 @@ _ANALYSIS_DEFAULTS = {
     "MOE": 0.05,
     "CONFIDENCE_LEVEL": 0.95,
     "ENABLE_LLM_ANALYSIS_REPORT": True,
+    "ENABLE_LLM_LABELING": True,
     "LLM_CONCURRENCY": 5,
     "ENABLE_LLM_TOKENIZER": False,
     "LLM_TOKENIZER_MIN_LENGTH": 20,
@@ -315,6 +316,9 @@ class SettingsScreen(ModalScreen[bool]):
                     with Static(classes="setting-row expert-only"):
                         yield Label(i18n.t("settings.confidence_level"))
                         yield Input(str(settings.CONFIDENCE_LEVEL), type="number", id="inp-confidence-level")
+                    with Static(classes="setting-row"):
+                        yield Label(i18n.t("settings.llm_labeling"))
+                        yield Switch(settings.ENABLE_LLM_LABELING, id="sw-llm-labeling")
                     with Static(classes="setting-row"):
                         yield Label(i18n.t("settings.llm_report"))
                         yield Switch(settings.ENABLE_LLM_ANALYSIS_REPORT, id="sw-llm-report")
@@ -776,6 +780,7 @@ class SettingsScreen(ModalScreen[bool]):
         self.query_one("#inp-top-n", Input).value = str(_ANALYSIS_DEFAULTS["TOP_N"])
         self.query_one("#inp-moe", Input).value = str(_ANALYSIS_DEFAULTS["MOE"])
         self.query_one("#inp-confidence-level", Input).value = str(_ANALYSIS_DEFAULTS["CONFIDENCE_LEVEL"])
+        self.query_one("#sw-llm-labeling", Switch).value = _ANALYSIS_DEFAULTS["ENABLE_LLM_LABELING"]
         self.query_one("#sw-llm-report", Switch).value = _ANALYSIS_DEFAULTS["ENABLE_LLM_ANALYSIS_REPORT"]
         self.query_one("#inp-concurrency", Input).value = str(_ANALYSIS_DEFAULTS["LLM_CONCURRENCY"])
         self.query_one("#sw-llm-tokenizer", Switch).value = _ANALYSIS_DEFAULTS["ENABLE_LLM_TOKENIZER"]
@@ -831,6 +836,7 @@ class SettingsScreen(ModalScreen[bool]):
         settings.TOP_N = self._int_value("#inp-top-n", settings.TOP_N)
         settings.MOE = self._float_value("#inp-moe", settings.MOE)
         settings.CONFIDENCE_LEVEL = self._float_value("#inp-confidence-level", settings.CONFIDENCE_LEVEL)
+        settings.ENABLE_LLM_LABELING = self.query_one("#sw-llm-labeling", Switch).value
         settings.ENABLE_LLM_ANALYSIS_REPORT = self.query_one("#sw-llm-report", Switch).value
         settings.LLM_CONCURRENCY = self._int_value("#inp-concurrency", settings.LLM_CONCURRENCY)
         settings.ENABLE_LLM_TOKENIZER = self.query_one("#sw-llm-tokenizer", Switch).value

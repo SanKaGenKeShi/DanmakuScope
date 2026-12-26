@@ -34,7 +34,9 @@ class TimeSegment:
 
 
 class TimelineSegmenter:
-    
+
+    MAX_PELT_SIGNAL = 800  # PELT 为 O(n^2)，超长系列按窗口合并后再检测
+
     def __init__(self):
         settings = get_settings()
         self.min_segment_samples = settings.MIN_SEGMENT_SAMPLES
@@ -51,9 +53,10 @@ class TimelineSegmenter:
         if self.segmentation_mode == "fixed":
             segments = self._fixed_segment(danmaku_list, timestamps)
         else:
-            density_signal = self._compute_density_signal(timestamps)
+            window_size = 1.0
+            density_signal = self._compute_density_signal(timestamps, window_size)
             breakpoints = self._detect_changepoints(density_signal)
-            segments = self._split_by_breakpoints(danmaku_list, timestamps, breakpoints)
+            segments = self._split_by_breakpoints(danmaku_list, timestamps, breakpoints, window_size)
             segments = self._merge_small_segments(segments)
         
         segments = self._label_zones(segments)
@@ -102,25 +105,35 @@ class TimelineSegmenter:
         return density.astype(float)
     
     def _detect_changepoints(self, signal: np.ndarray) -> List[int]:
-        """PELT 突变点检测，失败则均匀切分"""
+        """PELT 突变点检测；超长信号按窗口聚合后检测并映射回原索引，失败则均匀切分"""
         if len(signal) < 3:
             return []
-        
+
+        scale = 1
+        if len(signal) > self.MAX_PELT_SIGNAL:
+            scale = int(np.ceil(len(signal) / self.MAX_PELT_SIGNAL))
+            binned = signal[:len(signal) // scale * scale].reshape(-1, scale).mean(axis=1)
+            logger.info(f"信号长度 {len(signal)} 超过上限，按 {scale} 秒聚合至 {len(binned)} 点后检测")
+        else:
+            binned = signal
+
         try:
             algo = ruptures.Pelt(model="l2", min_size=1, jump=1)
-            algo.fit(signal.reshape(-1, 1))
+            algo.fit(binned.reshape(-1, 1))
             breakpoints = algo.predict(pen=1)
-            
-            # predict 会在信号末尾追加 len(signal)，需移除
-            if breakpoints and breakpoints[-1] == len(signal):
+
+            # predict 会在信号末尾追加 len(binned)，需移除
+            if breakpoints and breakpoints[-1] == len(binned):
                 breakpoints = breakpoints[:-1]
-            
+            breakpoints = [bp * scale for bp in breakpoints]
+
             logger.debug(f"检测到 {len(breakpoints)} 个突变点")
             return breakpoints
-            
+
         except Exception as e:
             logger.warning(f"突变点检测失败: {e}，使用均匀切分")
-            return list(range(1, len(signal), max(1, len(signal) // 5)))
+            step = max(1, len(signal) // 5)
+            return list(range(scale, len(signal), max(scale, step)))
     
     def _split_by_breakpoints(
         self, 

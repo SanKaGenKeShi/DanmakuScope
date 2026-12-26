@@ -134,7 +134,7 @@ class DualPathResult:
     weight_multiplier: float  # 低共识时为 0.2
     raw_outputs: List[Optional[Dict]]
     prompt_version: str
-    analysis_status: Literal["ok", "degraded", "failed"] = "ok"
+    analysis_status: Literal["ok", "degraded", "failed", "skipped"] = "ok"
     requested_paths: int = 2
     successful_paths: int = 2
     sentence_function_source: Literal["simple", "complex", "unavailable"] = "complex"

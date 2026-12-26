@@ -44,12 +44,16 @@ def cli(debug: bool, log_level: str):
 @click.option('--freq-based', is_flag=True, default=False, help='启用按频次排序采样（默认使用每段前N条）')
 @click.option('--top-n', default=None, type=click.IntRange(min=1), help='频次排序时取前N条（默认10）')
 @click.option('--no-cache', is_flag=True, default=False, help='禁用爬取缓存，强制重新获取')
-def analyze(input_str: str, output: Optional[str], credential: Optional[str], freq_based: bool, top_n: Optional[int], no_cache: bool):
-    """分析单个视频"""
+@click.option('--no-llm', is_flag=True, default=False, help='跳过 LLM 标注，仅采集原始弹幕、去重语料、分段表与硬统计')
+@click.option('--split-pages', is_flag=True, default=False, help='将多P视频的每个分P作为独立视频分别分析（默认合并为一份语料）')
+@click.option('--page', default=None, type=click.IntRange(min=1), help='仅分析指定的分P序号（从1开始）')
+@click.option('--include-history', is_flag=True, default=False, help='补齐历史弹幕池（需登录，逐日拉取，仅用于单视频或首P）')
+def analyze(input_str: str, output: Optional[str], credential: Optional[str], freq_based: bool, top_n: Optional[int], no_cache: bool, no_llm: bool, split_pages: bool, page: Optional[int], include_history: bool):
+    """分析单个视频（默认抓取全部分P；支持 BV号/AV号/视频链接/番剧EP链接）"""
     try:
-        asyncio.run(_analyze_async(input_str, output, credential, freq_based, top_n, no_cache))
+        asyncio.run(_analyze_async(input_str, output, credential, freq_based, top_n, no_cache, no_llm, split_pages, page, include_history))
     except InputParseError as e:
-        console.print(f"[red]输入无法解析（支持 BV号/AV号/完整链接）: {e}[/red]")
+        console.print(f"[red]输入无法解析（支持 BV号/AV号/视频链接/番剧EP链接）: {e}[/red]")
         sys.exit(2)
     except Exception as e:
         console.print(f"[red]分析失败: {e}[/red]")
@@ -63,7 +67,11 @@ async def _analyze_async(
     credential_file: Optional[str],
     freq_based: bool = False,
     top_n: Optional[int] = None,
-    no_cache: bool = False
+    no_cache: bool = False,
+    no_llm: bool = False,
+    split_pages: bool = False,
+    page: Optional[int] = None,
+    include_history: bool = False,
 ):
     """异步分析单个视频，失败时向上抛出异常"""
     # pipeline 拖入 jieba/pandas/openai 等重型依赖，延迟到实际分析时才导入，
@@ -80,9 +88,19 @@ async def _analyze_async(
         freq_based=freq_based,
         top_n=top_n,
         progress_callback=rich_progress_callback,
-        no_cache=no_cache
+        no_cache=no_cache,
+        no_llm=no_llm,
+        split_pages=split_pages,
+        page_number=page,
+        include_history=include_history,
     )
-    
+
+    if split_pages:
+        zips = result.reports.get("split_page_zips") or []
+        console.print(f"[cyan]分P独立分析完成，共 {len(zips)} 个报告：[/cyan]")
+        for path in zips:
+            console.print(f"  {path}")
+
     # 空结果视为失败（如全部 LLM 调用失败），以退出码反映真实状态
     if not result.zip_valid:
         raise RuntimeError(f"分析未产生有效报告: {input_str}")
@@ -90,6 +108,8 @@ async def _analyze_async(
         raise RuntimeError(f"LLM 标注全部失败；原始数据与硬统计已保存: {result.zip_path}")
     if getattr(result, "analysis_status", "ok") == "degraded":
         console.print("[yellow]部分标注降级或缺失，请查看报告中的有效标注数与失败状态。[/yellow]")
+    if getattr(result, "analysis_status", "ok") == "skipped":
+        console.print("[cyan]已按设置跳过 LLM 标注，报告仅含原始弹幕、去重语料、分段与硬统计。[/cyan]")
 
     _show_summary(result)
     return result
@@ -129,14 +149,16 @@ def _show_summary(result):
 @click.option('--freq-based', is_flag=True, default=False, help='启用按频次排序采样（默认使用每段前N条）')
 @click.option('--top-n', default=None, type=click.IntRange(min=1), help='频次排序时取前N条（默认10）')
 @click.option('--no-cache', is_flag=True, default=False, help='禁用爬取缓存，强制重新获取')
-def batch(input_list: tuple, output: Optional[str], credential: Optional[str], freq_based: bool, top_n: Optional[int], no_cache: bool):
+@click.option('--split-pages', is_flag=True, default=False, help='将多P视频的每个分P作为独立视频分别分析（默认合并为一份语料）')
+@click.option('--include-history', is_flag=True, default=False, help='补齐历史弹幕池（需登录，逐日拉取，仅用于单视频或首P）')
+def batch(input_list: tuple, output: Optional[str], credential: Optional[str], freq_based: bool, top_n: Optional[int], no_cache: bool, split_pages: bool, include_history: bool):
     """批量分析多个视频"""
     if not input_list:
         console.print("[red]请提供至少一个输入[/red]")
         sys.exit(1)
-    
+
     try:
-        asyncio.run(_batch_async(list(input_list), output, credential, freq_based, top_n, no_cache))
+        asyncio.run(_batch_async(list(input_list), output, credential, freq_based, top_n, no_cache, split_pages, include_history))
     except Exception as e:
         console.print(f"[red]批量分析失败: {e}[/red]")
         logger.error(f"批量分析失败: {e}", exc_info=True)
@@ -149,16 +171,21 @@ async def _batch_async(
     credential_file: Optional[str],
     freq_based: bool = False,
     top_n: Optional[int] = None,
-    no_cache: bool = False
+    no_cache: bool = False,
+    split_pages: bool = False,
+    include_history: bool = False,
 ):
     """异步批量分析：单个失败不中断后续任务，最终以退出码反映失败数"""
     console.print(f"[bold]开始批量分析 {len(input_list)} 个视频[/bold]")
-    
+
     fail_count = 0
     for i, input_str in enumerate(input_list):
         console.print(f"\n[bold blue]视频 {i+1}/{len(input_list)}[/bold blue]")
         try:
-            await _analyze_async(input_str, output, credential_file, freq_based, top_n, no_cache)
+            await _analyze_async(
+                input_str, output, credential_file, freq_based, top_n, no_cache,
+                split_pages=split_pages, include_history=include_history,
+            )
         except Exception as e:
             fail_count += 1
             console.print(f"[red]分析失败: {input_str} - {e}[/red]")
@@ -171,8 +198,8 @@ async def _batch_async(
 
 # 脚本任务选项白名单（未知键报错，避免拼写错误静默失效）
 _SCRIPT_OPTION_KEYS = {
-    "analyze": {"output", "credential", "freq_based", "top_n", "no_cache"},
-    "batch": {"output", "credential", "freq_based", "top_n", "no_cache"},
+    "analyze": {"output", "credential", "freq_based", "top_n", "no_cache", "no_llm", "split_pages", "page", "include_history"},
+    "batch": {"output", "credential", "freq_based", "top_n", "no_cache", "split_pages", "include_history"},
     "plural": {"output", "reuse", "resume"},
     "compare": {"output", "reuse", "resume"},  # plural 旧名兼容
 }
@@ -243,7 +270,9 @@ async def _run_script_async(tasks: List[Dict]):
                 await _analyze_async(
                     task["input"], options.get("output"), options.get("credential"),
                     options.get("freq_based", False), options.get("top_n"),
-                    options.get("no_cache", False),
+                    options.get("no_cache", False), options.get("no_llm", False),
+                    options.get("split_pages", False), options.get("page"),
+                    options.get("include_history", False),
                 )
             elif command == "batch":
                 fail_count = 0
@@ -253,6 +282,8 @@ async def _run_script_async(tasks: List[Dict]):
                             input_str, options.get("output"), options.get("credential"),
                             options.get("freq_based", False), options.get("top_n"),
                             options.get("no_cache", False),
+                            split_pages=options.get("split_pages", False),
+                            include_history=options.get("include_history", False),
                         )
                     except Exception as e:
                         fail_count += 1

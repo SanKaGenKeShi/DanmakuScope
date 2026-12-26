@@ -404,17 +404,17 @@ class TestZhTwinReports:
         reporter = Reporter(output_dir=str(tmp_path))
         path = reporter.generate_raw_danmaku(items)
         df = pd.read_csv(path, encoding='utf-8-sig')
-        assert list(df.columns) == ["uid_hash", "content", "time_sec", "identity_type"]
+        assert list(df.columns) == ["uid_hash", "content", "time_sec", "identity_type", "page", "part", "source"]
         assert len(df) == 3
         zh = pd.read_csv(os.path.join(str(tmp_path), "原始弹幕.csv"), encoding='utf-8-sig')
-        assert list(zh.columns) == ["用户哈希", "弹幕内容", "时间点(秒)", "身份类型"]
+        assert list(zh.columns) == ["用户哈希", "弹幕内容", "时间点(秒)", "身份类型", "分P序号", "分P标题", "弹幕来源"]
         assert "danmaku_raw_zh" in reporter.zh_reports
 
     def test_raw_danmaku_empty_list_keeps_header(self, tmp_path):
         reporter = Reporter(output_dir=str(tmp_path))
         path = reporter.generate_raw_danmaku([])
         df = pd.read_csv(path, encoding='utf-8-sig')
-        assert list(df.columns) == ["uid_hash", "content", "time_sec", "identity_type"]
+        assert list(df.columns) == ["uid_hash", "content", "time_sec", "identity_type", "page", "part", "source"]
         assert len(df) == 0
 
 

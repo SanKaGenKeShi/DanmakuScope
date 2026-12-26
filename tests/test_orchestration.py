@@ -427,7 +427,7 @@ class TestAnalyzeVideoContract:
         async def fake_metadata(self, bvid):
             return VideoMeta(bvid=bvid, title="标题", tname="游戏", pubdate=datetime(2025, 1, 1), cid=1)
 
-        async def fake_danmaku(self, bvid, cid=None):
+        async def fake_danmaku(self, bvid, cid=None, page=1, part=""):
             items = [
                 DanmakuItem(uid_hash=f"u{i}", content=f"第{i}条弹幕内容", time_sec=float(i), identity_type="real_user")
                 for i in range(40)

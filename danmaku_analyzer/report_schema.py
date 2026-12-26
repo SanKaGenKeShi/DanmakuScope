@@ -20,6 +20,9 @@ METADATA_FILENAME = "metadata.json"
 HEATMAP_FILENAME = "heatmap_data.json"
 KAPPA_READY_FILENAME = "kappa_ready.csv"
 RAW_DANMAKU_FILENAME = "danmaku_raw.csv"
+DEDUP_CORPUS_FILENAME = "danmaku_dedup.csv"
+SEGMENTS_FILENAME = "segments.csv"
+WORD_FREQUENCY_FILENAME = "word_frequency.csv"
 
 # ========== 语料库级产出 ==========
 CORPUS_SUMMARY_FILENAME = "corpus_summary.csv"

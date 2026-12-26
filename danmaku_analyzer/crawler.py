@@ -3,10 +3,11 @@
 支持 BV号、AV号、完整链接解析
 """
 
+import asyncio
 import hashlib
 import xml.etree.ElementTree as ET
-from datetime import datetime
-from typing import List, Optional, Literal
+from datetime import date, datetime, timedelta
+from typing import Callable, List, Optional, Literal
 from pydantic import BaseModel, Field, ConfigDict, field_serializer, field_validator
 
 from bilibili_api import video, Credential, HEADERS
@@ -32,6 +33,8 @@ class VideoMeta(BaseModel):
     view_count: int = Field(default=0, description="播放量")
     like_count: int = Field(default=0, description="点赞数")
     cid: int = Field(default=0, description="主分P cid（内部透传，避免弹幕兜底路径重复请求 get_info）")
+    pages: List[dict] = Field(default_factory=list, description="分P列表（page/cid/part/duration）")
+    total_duration: float = Field(default=0.0, description="整系列累计时长（秒）")
     
     @field_serializer('pubdate')
     def serialize_pubdate(self, v: datetime) -> str:
@@ -46,7 +49,10 @@ class DanmakuItem(BaseModel):
     content: str = Field(description="弹幕内容")
     time_sec: float = Field(description="弹幕出现时间（秒）")
     identity_type: Literal["real_user", "unknown_device"] = Field(description="身份类型")
-    
+    page: int = Field(default=1, description="分P序号（从1开始）")
+    part: str = Field(default="", description="分P标题")
+    source: Literal["current", "history"] = Field(default="current", description="弹幕来源：当前池或历史池")
+
     @field_validator('time_sec')
     @classmethod
     def guard_time_sec(cls, v: float) -> float:
@@ -88,11 +94,19 @@ class BilibiliCrawler:
                 else:
                     logger.warning(f"tname 为空且 tid={tid} 无映射，分区未知")
 
+            raw_pages = info.get("pages", [])
+            pages = [
+                {
+                    "page": int(p.get("page", idx + 1)),
+                    "cid": int(p.get("cid", 0)),
+                    "part": str(p.get("part", "")),
+                    "duration": float(p.get("duration", 0)),
+                }
+                for idx, p in enumerate(raw_pages)
+            ]
             cid = info.get("cid", 0)
-            if not cid:
-                pages = info.get("pages", [])
-                if pages:
-                    cid = pages[0].get("cid", 0)
+            if not cid and pages:
+                cid = pages[0]["cid"]
 
             meta = VideoMeta(
                 bvid=bvid,
@@ -103,6 +117,8 @@ class BilibiliCrawler:
                 view_count=info.get("stat", {}).get("view", 0),
                 like_count=info.get("stat", {}).get("like", 0),
                 cid=cid,
+                pages=pages,
+                total_duration=float(info.get("duration", 0)) or sum(p["duration"] for p in pages),
             )
             
             logger.info(f"视频元数据获取成功: {meta.title} (分区: {meta.tname})")
@@ -113,26 +129,29 @@ class BilibiliCrawler:
             raise
     
     @retry(stop=stop_after_attempt(3), wait=wait_exponential(multiplier=1, min=2, max=10))
-    async def fetch_danmaku(self, bvid: str, cid: Optional[int] = None) -> tuple[List[DanmakuItem], Literal["protobuf", "xml"]]:
+    async def fetch_danmaku(
+        self, bvid: str, cid: Optional[int] = None,
+        page: int = 1, part: str = "",
+    ) -> tuple[List[DanmakuItem], Literal["protobuf", "xml"]]:
         """protobuf 分段接口拉取全量弹幕，失败回退 XML（返回来源标记）；两路均失败时 tenacity 指数退避重试"""
-        logger.info(f"开始获取弹幕（protobuf 分段接口），BVID: {bvid}")
-        
+        logger.info(f"开始获取弹幕（protobuf 分段接口），BVID: {bvid}, P{page}, CID: {cid}")
+
         try:
             v = video.Video(bvid=bvid, credential=self.credential)
-            
+
             raw_danmakus = await v.get_danmakus(cid=cid)
-            
-            danmaku_list = self._convert_danmakus(raw_danmakus)
-            
+
+            danmaku_list = self._convert_danmakus(raw_danmakus, page=page, part=part)
+
             logger.info(f"弹幕获取成功，共 {len(danmaku_list)} 条")
             return danmaku_list, "protobuf"
-            
+
         except Exception as e:
             logger.warning(f"protobuf 接口获取弹幕失败: {e}，回退到 XML 接口")
             danmaku_list = await self._fetch_danmaku_xml_fallback(bvid, cid)
-            return danmaku_list, "xml"
-    
-    def _convert_danmakus(self, raw_danmakus) -> List[DanmakuItem]:
+            return [d.model_copy(update={"page": page, "part": part}) for d in danmaku_list], "xml"
+
+    def _convert_danmakus(self, raw_danmakus, page: int = 1, part: str = "") -> List[DanmakuItem]:
         """bilibili-api Danmaku 对象 → 内部 DanmakuItem"""
         danmaku_list = []
         
@@ -162,6 +181,8 @@ class BilibiliCrawler:
                 content=content,
                 time_sec=time_sec,
                 identity_type=identity_type,
+                page=page,
+                part=part,
             )
             danmaku_list.append(danmaku)
         
@@ -245,9 +266,109 @@ class BilibiliCrawler:
             logger.error(f"获取视频CID失败: {e}")
             raise
     
-    async def fetch_all(self, bvid: str) -> tuple[VideoMeta, List[DanmakuItem], Literal["protobuf", "xml"]]:
+    async def fetch_history_danmaku(
+        self,
+        bvid: str,
+        cid: int,
+        progress: Optional[Callable[[str, str], None]] = None,
+    ) -> List[DanmakuItem]:
+        """逐日拉取历史弹幕池并按弹幕 ID 去重；需登录凭证，依赖日期锚点，单日上限 1000 条"""
+        if self.credential is None or not getattr(self.credential, "sessdata", ""):
+            raise ValueError("历史弹幕接口需要 B 站登录凭证，请先执行 login")
+        v = video.Video(bvid=bvid, credential=self.credential)
+        day_set = set()
+        cursor = date(2024, 1, 1)
+        today = date.today()
+        while cursor <= today:
+            try:
+                days = await v.get_history_danmaku_index(cid=cid, date=cursor)
+                day_set.update(days or [])
+            except Exception as e:
+                logger.warning(f"历史弹幕索引获取失败 {cursor.strftime('%Y-%m')}: {e}")
+            cursor = date(cursor.year + (cursor.month // 12), (cursor.month % 12) + 1, 1)
+
+        sorted_days = sorted(day_set)
+        if progress:
+            progress("历史弹幕", f"发现 {len(sorted_days)} 个历史日期，开始逐日补齐")
+        logger.info(f"历史弹幕日期索引: {len(sorted_days)} 天")
+
+        by_id = {}
+        for idx, day_str in enumerate(sorted_days, 1):
+            day = date.fromisoformat(day_str)
+            for attempt in range(3):
+                try:
+                    raw = await v.get_danmakus(cid=cid, date=day)
+                    break
+                except Exception as e:
+                    if attempt == 2:
+                        logger.warning(f"历史弹幕获取失败 {day_str}: {e}")
+                        raw = []
+                    else:
+                        await asyncio.sleep(0.6 * (attempt + 1))
+            for dm in raw:
+                dm_id = getattr(dm, "id_", 0) or getattr(dm, "id_str", "")
+                if dm_id:
+                    by_id.setdefault(dm_id, dm)
+            if progress and idx % 100 == 0:
+                progress("历史弹幕", f"{idx}/{len(sorted_days)} 天，累计 {len(by_id)} 条去重弹幕")
+            await asyncio.sleep(0.05)
+
+        items = []
+        for dm in by_id.values():
+            uid_hash, identity_type = self._resolve_uid(dm)
+            content = normalize_text(getattr(dm, "text", "") or "")
+            if not content:
+                continue
+            items.append(DanmakuItem(
+                uid_hash=uid_hash,
+                content=content,
+                time_sec=float(getattr(dm, "dm_time", 0.0) or 0.0),
+                identity_type=identity_type,
+                source="history",
+            ))
+        logger.info(f"历史弹幕补齐完成: {len(items)} 条（按弹幕 ID 去重）")
+        if progress:
+            progress("历史弹幕", f"补齐完成: {len(items)} 条")
+        return items
+
+    @staticmethod
+    def _resolve_uid(dm) -> tuple[str, str]:
+        crc32_id = getattr(dm, 'crc32_id', '') or ''
+        uid = getattr(dm, 'uid', -1)
+        if crc32_id and crc32_id != '0':
+            return crc32_id, "real_user"
+        if uid and uid > 0:
+            return hashlib.md5(str(uid).encode()).hexdigest()[:16], "real_user"
+        return "unknown_device", "unknown_device"
+
+    async def fetch_all(
+        self, bvid: str, all_pages: bool = True,
+        page_number: Optional[int] = None,
+    ) -> tuple[VideoMeta, List[DanmakuItem], Literal["protobuf", "xml"]]:
+        """抓取弹幕：all_pages=True 遍历全部分P并合并（时间轴按累计时长偏移）；page_number 指定单个分P"""
         meta = await self.fetch_video_metadata(bvid)
-        # 透传元数据阶段已取得的 cid，XML 兜底路径无需再次 get_info
-        danmaku_list, source = await self.fetch_danmaku(bvid, cid=meta.cid or None)
+        page_specs = meta.pages or [{"page": 1, "cid": meta.cid, "part": "", "duration": meta.total_duration}]
+        if page_number is not None:
+            page_specs = [p for p in page_specs if p["page"] == page_number]
+            if not page_specs:
+                raise ValueError(f"视频 {bvid} 不存在分P {page_number}")
+        elif not all_pages:
+            page_specs = page_specs[:1]
+
+        danmaku_list: List[DanmakuItem] = []
+        source: Literal["protobuf", "xml"] = "protobuf"
+        offset = 0.0
+        for spec in page_specs:
+            items, page_source = await self.fetch_danmaku(
+                bvid, cid=spec["cid"] or None, page=spec["page"], part=spec["part"],
+            )
+            if page_source == "xml":
+                source = "xml"
+            if offset > 0 and items:
+                items = [d.model_copy(update={"time_sec": d.time_sec + offset}) for d in items]
+            danmaku_list.extend(items)
+            offset += spec["duration"]
+            logger.info(f"分P {spec['page']} 完成: {len(items)} 条，累计 {len(danmaku_list)} 条")
+
         return meta, danmaku_list, source
 

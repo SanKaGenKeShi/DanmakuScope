@@ -17,10 +17,13 @@ from .llm_config import get_llm_settings
 from .llm_models import EmotionOutput, InteractionTypeOutput, OrthographyOutput, SentenceFunctionOutput
 from .aggregator import AggregatedData
 from .report_schema import (
+    DEDUP_CORPUS_FILENAME,
     HEATMAP_FILENAME,
     KAPPA_READY_FILENAME,
     METADATA_FILENAME,
     RAW_DANMAKU_FILENAME,
+    SEGMENTS_FILENAME,
+    WORD_FREQUENCY_FILENAME,
     TABLE_CONSENSUS_STATS,
     TABLE_EMOTION,
     TABLE_INTERACTION_TYPE,
@@ -83,6 +86,15 @@ _ZH_COLUMN_LABELS = {
     "content": "弹幕内容",
     "time_sec": "时间点(秒)",
     "identity_type": "身份类型",
+    "page": "分P序号",
+    "part": "分P标题",
+    "source": "弹幕来源",
+    "position": "序号",
+    "segment_id": "时间段编号",
+    "start_time": "起始时间(秒)",
+    "end_time": "结束时间(秒)",
+    "duration": "时长(秒)",
+    "density": "密度(条/秒)",
 }
 
 _ZH_LABEL_VALUES = {
@@ -298,14 +310,100 @@ class Reporter:
                 "content": item.content,
                 "time_sec": item.time_sec,
                 "identity_type": item.identity_type,
+                "page": item.page,
+                "part": item.part,
+                "source": item.source,
             }
             for item in danmaku_list
         ]
-        df = pd.DataFrame(rows, columns=["uid_hash", "content", "time_sec", "identity_type"])
+        df = pd.DataFrame(rows, columns=["uid_hash", "content", "time_sec", "identity_type", "page", "part", "source"])
         filepath = os.path.join(self.output_dir, RAW_DANMAKU_FILENAME)
         df.to_csv(filepath, index=False, encoding='utf-8-sig')
         logger.info(f"原始弹幕表已保存: {filepath}（{len(df)} 条）")
         self._write_zh_twin(df, RAW_DANMAKU_FILENAME, "原始弹幕表")
+        return filepath
+
+    def generate_corpus_datasets(self, pre) -> dict:
+        """去重清洗语料与分段表：两者均不依赖 LLM，关闭标注时仍可单独作为语料使用"""
+        dedup = pre.dedup_result
+        segment_of_index = {}
+        for segment_id, segment in enumerate(pre.segments):
+            for index in segment.danmaku_indices:
+                segment_of_index[index] = segment_id
+        dedup_rows = [
+            {
+                "position": position,
+                "uid_hash": item.uid_hash,
+                "content": item.content,
+                "time_sec": item.time_sec,
+                "identity_type": item.identity_type,
+                "page": item.page,
+                "part": item.part,
+                "source": item.source,
+                "segment_id": segment_of_index.get(position, -1),
+            }
+            for position, item in enumerate(dedup.deduplicated_danmaku)
+        ]
+        dedup_df = pd.DataFrame(dedup_rows, columns=[
+            "position", "uid_hash", "content", "time_sec", "identity_type", "page", "part", "source", "segment_id",
+        ])
+        dedup_path = os.path.join(self.output_dir, DEDUP_CORPUS_FILENAME)
+        dedup_df.to_csv(dedup_path, index=False, encoding='utf-8-sig')
+        self._write_zh_twin(dedup_df, DEDUP_CORPUS_FILENAME, "去重语料表")
+        logger.info(
+            f"去重语料表已保存: {dedup_path}（保留 {len(dedup_df)} 条，"
+            f"原 {dedup.total_count} 条，重复 {dedup.duplicate_count} 条）"
+        )
+
+        segments_df = pd.DataFrame([
+            {
+                "segment_id": segment_id,
+                "start_time": round(segment.start_time, 3),
+                "end_time": round(segment.end_time, 3),
+                "duration": round(segment.duration, 3),
+                "danmaku_count": segment.danmaku_count,
+                "density": round(segment.density, 6),
+                "zone_type": segment.zone_type,
+            }
+            for segment_id, segment in enumerate(pre.segments)
+        ], columns=["segment_id", "start_time", "end_time", "duration", "danmaku_count", "density", "zone_type"])
+        segments_path = os.path.join(self.output_dir, SEGMENTS_FILENAME)
+        segments_df.to_csv(segments_path, index=False, encoding='utf-8-sig')
+        self._write_zh_twin(segments_df, SEGMENTS_FILENAME, "分段表")
+        logger.info(f"分段表已保存: {segments_path}（{len(segments_df)} 段）")
+
+        return {"dedup_corpus": dedup_path, "segments": segments_path}
+
+    def generate_word_frequency(self, pre, records) -> str:
+        """词频表：复用硬统计阶段的分词结果；段级按 segment_id 去重（同段多条记录共享同一份硬统计）"""
+        segment_words = {}
+        for record in records:
+            if record.segment_id in segment_words:
+                continue
+            segment_words[record.segment_id] = {
+                (word, pos): count for word, pos, count in record.hard_metrics.word_frequencies
+            }
+
+        overall = {}
+        for bucket in segment_words.values():
+            for key, count in bucket.items():
+                overall[key] = overall.get(key, 0) + count
+        total_words = sum(overall.values())
+
+        rows = []
+        for (word, pos), count in sorted(overall.items(), key=lambda kv: (-kv[1], kv[0][0])):
+            rows.append({
+                "word": word,
+                "pos": pos,
+                "frequency": count,
+                "per_10k": round(count / total_words * 10000, 4) if total_words else 0.0,
+                "segment_count": sum(1 for bucket in segment_words.values() if bucket.get((word, pos), 0) > 0),
+            })
+        filepath = os.path.join(self.output_dir, WORD_FREQUENCY_FILENAME)
+        df = pd.DataFrame(rows, columns=["word", "pos", "frequency", "per_10k", "segment_count"])
+        df.to_csv(filepath, index=False, encoding='utf-8-sig')
+        self._write_zh_twin(df, WORD_FREQUENCY_FILENAME, "词频表")
+        logger.info(f"词频表已保存: {filepath}（{len(df)} 个词型，{total_words} 个词次）")
         return filepath
     
     def _generate_lexical_table(self, data: List[AggregatedData]) -> str:

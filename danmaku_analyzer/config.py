@@ -39,6 +39,7 @@ class Settings(BaseSettings):
     DYNAMIC_SEGMENT_METHOD: Literal["density"] = Field(default="density", description="动态切分方法：density", json_schema_extra={"reproducible": True})
     MIN_SEGMENT_SAMPLES: int = Field(default=30, ge=1, description="每个动态分段最少弹幕数", json_schema_extra={"reproducible": True})
 
+    ENABLE_LLM_LABELING: bool = Field(default=True, description="是否调用 LLM 做软标签标注；关闭后跳过全部 LLM 请求，仅产出原始弹幕、去重语料与硬统计", json_schema_extra={"reproducible": True})
     ENABLE_LLM_ANALYSIS_REPORT: bool = Field(default=True, description="是否启用LLM分析报告生成", json_schema_extra={"reproducible": True})
     LLM_CONCURRENCY: int = Field(default=5, ge=1, description="LLM 并发调用上限", json_schema_extra={"reproducible": True})
     SCHEDULER_WORKERS: int = Field(default=2, ge=1, description="任务调度器并发工作线程数（compare 批量视频级并行）", json_schema_extra={"reproducible": True})

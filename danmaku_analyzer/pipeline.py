@@ -26,6 +26,7 @@ from .timeline_segmenter import TimelineSegmenter, TimeSegment
 from .hard_metrics import HardMetricsAnalyzer
 from .context_provider import ContextProvider
 from .prompt_builder import PromptBuilder
+from .llm_models import ConsensusLevel, DualPathResult, LLMOutput
 from .llm_client import LLMClient
 from .aggregator import Aggregator, DanmakuRecord, AggregatedData
 from .reporter import Reporter
@@ -43,6 +44,14 @@ logger = get_logger(__name__)
 
 # 进度回调类型：(阶段名称, 进度信息)
 ProgressCallback = Callable[[str, str], None]
+
+# 未调用 LLM 的占位结果：软标签全缺失，权重按低共识计，与「调用但失败」在状态上可区分
+SKIPPED_LLM_RESULT = DualPathResult(
+    output=LLMOutput.missing(), consensus_level=ConsensusLevel.LOW,
+    jsd_score=1.0, weight_multiplier=0.2, raw_outputs=[],
+    prompt_version="", analysis_status="skipped",
+    requested_paths=0, successful_paths=0, sentence_function_source="unavailable",
+)
 
 
 def _default_progress(stage: str, message: str):
@@ -74,6 +83,9 @@ class PipelineOptions:
     use_freq_based: bool = False
     use_top_n: int = 10
     use_output_dir: str = ""
+    split_pages: bool = False
+    page_number: Optional[int] = None
+    include_history: bool = False
 
     def __post_init__(self):
         if isinstance(self.use_top_n, bool) or not isinstance(self.use_top_n, int) or self.use_top_n <= 0:
@@ -105,22 +117,32 @@ class SegmentAnalysisOutput:
 
     @property
     def status_summary(self) -> Dict:
+        # 跳过标注的记录软标签必然全缺失，必须优先按自身状态归类，不能被「全缺失即失败」的兜底改判
         counts = Counter(
             record.llm_result.analysis_status
-            if any(value is not None for value in record.llm_result.output.to_dict().values())
+            if record.llm_result.analysis_status == "skipped"
+            or any(value is not None for value in record.llm_result.output.to_dict().values())
             else "failed"
             for record in self.records
         )
         total = len(self.records)
         failed = counts["failed"]
         degraded = counts["degraded"]
-        status = "failed" if failed == total else "degraded" if failed or degraded else "ok"
+        skipped = counts["skipped"]
+        if skipped == total and total:
+            status = "skipped"
+        elif failed == total:
+            status = "failed"
+        elif failed or degraded:
+            status = "degraded"
+        else:
+            status = "ok"
         return {
             "analysis_status": status,
-            "analysis_sample_count": total,
+            "analysis_sample_count": total - skipped,
             "failed_sample_count": failed,
             "degraded_sample_count": degraded,
-            "valid_label_sample_count": total - failed,
+            "valid_label_sample_count": total - failed - skipped,
         }
 
 
@@ -139,7 +161,11 @@ async def analyze_video(
     freq_based: bool = False,
     top_n: Optional[int] = None,
     progress_callback: Optional[ProgressCallback] = None,
-    no_cache: bool = False
+    no_cache: bool = False,
+    no_llm: bool = False,
+    split_pages: bool = False,
+    page_number: Optional[int] = None,
+    include_history: bool = False,
 ) -> AnalysisResult:
     settings = get_settings()
 
@@ -152,9 +178,20 @@ async def analyze_video(
         use_freq_based=freq_based or settings.ENABLE_FREQ_BASED_SAMPLING,
         use_top_n=top_n if top_n is not None else settings.TOP_N,
         use_output_dir=_resolve_output_dir(output_dir, settings),
+        split_pages=split_pages,
+        page_number=page_number,
+        include_history=include_history,
     )
+    if no_llm:
+        options.settings = options.settings.model_copy(
+            update={"ENABLE_LLM_LABELING": False, "ENABLE_LLM_ANALYSIS_REPORT": False}
+        )
+    settings = options.settings
 
     bvid = await _stage_resolve_input(options.input_str, options.progress)
+    if options.split_pages:
+        return await _analyze_split_pages(bvid, options, settings)
+
     crawl = await _stage_crawl(bvid, options)
     pre = await _stage_preprocess(crawl, options.progress)
     analysis = await _stage_analyze_segments(pre, options)
@@ -173,6 +210,51 @@ async def analyze_video(
         zip_path=report.zip_path if report.zip_valid else None, zip_valid=report.zip_valid,
         analysis_status=analysis_status,
     )
+
+
+async def _analyze_split_pages(bvid: str, options: PipelineOptions, settings: Settings) -> AnalysisResult:
+    """分P独立模式：每个分P作为独立视频走完整流水线，返回首个结果并汇总全部 ZIP 路径"""
+    from .account import resolve_credential
+
+    credential, _ = resolve_credential(options.credential_file)
+    meta = await BilibiliCrawler(credential=credential).fetch_video_metadata(bvid)
+    pages = meta.pages or [{"page": 1, "cid": meta.cid, "part": "", "duration": meta.total_duration}]
+    options.progress("分P模式", f"共 {len(pages)} 个分P，将逐个独立分析")
+
+    zip_paths: List[str] = []
+    first_result: Optional[AnalysisResult] = None
+    failed = 0
+    for spec in pages:
+        page_no = spec["page"]
+        options.progress("分P模式", f"开始 P{page_no}: {spec['part']}")
+        sub_result = await analyze_video(
+            input_str=bvid,
+            output_dir=options.use_output_dir,
+            credential_file=options.credential_file,
+            progress_callback=_noop_progress,
+            no_cache=options.no_cache,
+            no_llm=not settings.ENABLE_LLM_LABELING,
+            split_pages=False,
+            page_number=page_no,
+        )
+        if sub_result.zip_valid and sub_result.zip_path:
+            zip_paths.append(sub_result.zip_path)
+        else:
+            failed += 1
+        options.progress("分P模式", f"P{page_no} 完成: {sub_result.zip_path or '失败'}")
+        if first_result is None:
+            first_result = sub_result
+
+    assert first_result is not None
+    first_result.reports["split_page_zips"] = zip_paths
+    first_result.zip_path = zip_paths[0] if zip_paths else None
+    first_result.zip_valid = bool(zip_paths) and failed == 0
+    options.progress("分P模式", f"完成: {len(zip_paths)}/{len(pages)} 个分P成功")
+    return first_result
+
+
+def _noop_progress(stage: str, message: str):
+    pass
 
 
 def _resolve_output_dir(output_dir: Optional[str], settings: Settings) -> str:
@@ -211,8 +293,11 @@ async def _stage_crawl(bvid: str, options: PipelineOptions) -> CrawlOutput:
     options.progress("数据获取", "正在获取视频数据...")
 
     cache = get_cache_manager()
-    cache_key = f"crawl:{bvid}"
+    scope = f"p{options.page_number}" if options.page_number else ("split" if options.split_pages else "all")
+    cache_key = f"crawl:{bvid}:{scope}"
     cached_data = None if options.no_cache else cache.get(cache_key, max_age_hours=12)
+    history_cache_key = f"history:{bvid}:{options.page_number or 1}"
+    cached_history = None if (options.no_cache or not options.include_history) else cache.get(history_cache_key, max_age_hours=24 * 30)
 
     if cached_data:
         meta, danmaku_list = cached_data
@@ -221,7 +306,9 @@ async def _stage_crawl(bvid: str, options: PipelineOptions) -> CrawlOutput:
     else:
         if options.no_cache:
             options.progress("数据获取", "已禁用缓存，强制重新爬取")
-        meta, danmaku_list, danmaku_source = await crawler.fetch_all(bvid)
+        meta, danmaku_list, danmaku_source = await crawler.fetch_all(
+            bvid, all_pages=not options.split_pages, page_number=options.page_number,
+        )
         # no_cache/无凭证/XML 兜底（约 1000 条上限的截断样本）均跳过写入，避免污染 12h 缓存
         if not options.no_cache and credential is not None and danmaku_source != "xml":
             cache.set(cache_key, (meta, danmaku_list))
@@ -229,6 +316,30 @@ async def _stage_crawl(bvid: str, options: PipelineOptions) -> CrawlOutput:
             logger.warning(f"XML 兜底数据存在数量上限，结果不写入缓存: {bvid}")
             options.progress("数据获取", "警告：protobuf 失败，XML 兜底数据有数量上限，本次结果不缓存")
         options.progress("数据获取", f"获取成功: {meta.title} ({len(danmaku_list)} 条弹幕)")
+
+    if options.include_history:
+        current_count = len(danmaku_list)
+        if cached_history is not None:
+            history_items = cached_history
+            options.progress("历史弹幕", f"历史弹幕缓存命中: {len(history_items)} 条")
+        else:
+            history_items = await crawler.fetch_history_danmaku(
+                bvid, cid=meta.pages[0]["cid"] if meta.pages else meta.cid,
+                progress=options.progress,
+            )
+            if credential is not None and not options.no_cache:
+                cache.set(history_cache_key, history_items)
+        if history_items:
+            page_no = options.page_number or 1
+            part = meta.pages[0]["part"] if meta.pages else ""
+            seen = {(d.uid_hash, d.content, round(d.time_sec, 3)) for d in danmaku_list}
+            for d in history_items:
+                key = (d.uid_hash, d.content, round(d.time_sec, 3))
+                if key in seen:
+                    continue
+                danmaku_list.append(d.model_copy(update={"page": page_no, "part": part}))
+                seen.add(key)
+            options.progress("历史弹幕", f"合并补齐 {len(danmaku_list) - current_count} 条，总计 {len(danmaku_list)} 条")
 
     return CrawlOutput(meta=meta, danmaku_list=danmaku_list, danmaku_source=danmaku_source)
 
@@ -255,6 +366,27 @@ async def _stage_preprocess(crawl: CrawlOutput, progress: ProgressCallback) -> P
     return PreprocessOutput(social_vars=social_vars, dedup_result=dedup_result, segments=segments)
 
 
+def _build_skipped_output(
+    social_vars: SocialVariables,
+    segments: List[TimeSegment],
+    hard_metrics_list: List,
+    progress: ProgressCallback,
+) -> SegmentAnalysisOutput:
+    """关闭 LLM 标注时的阶段 4 产出：每段保留一条记录承载硬统计，软标签全为缺失"""
+    output = SegmentAnalysisOutput()
+    for segment_idx, segment in enumerate(segments):
+        output.records.append(DanmakuRecord(
+            tname=social_vars.tname, zone_type=segment.zone_type,
+            tags=social_vars.tags, hard_metrics=hard_metrics_list[segment_idx],
+            llm_result=SKIPPED_LLM_RESULT, segment_id=segment_idx,
+        ))
+    progress(
+        "弹幕分析",
+        f"已跳过 LLM 标注，保留 {len(segments)} 段硬统计（原始弹幕与去重语料照常落盘）",
+    )
+    return output
+
+
 async def _stage_analyze_segments(pre: PreprocessOutput, options: PipelineOptions) -> SegmentAnalysisOutput:
     """阶段 4：对每个分段执行硬统计 + LLM 分析（段间并行，LLM 调用经客户端实例级信号量限速）"""
     settings = options.settings
@@ -266,9 +398,6 @@ async def _stage_analyze_segments(pre: PreprocessOutput, options: PipelineOption
     progress("弹幕分析", f"开始分析 {len(segments)} 段...")
 
     hard_analyzer = HardMetricsAnalyzer()
-    context_provider = ContextProvider()
-    prompt_builder = PromptBuilder()
-    llm_client = LLMClient()
 
     # 各段弹幕预计算，硬统计任务一次性全部提交（LLM 分词由内部信号量限速，纯 jieba 时委托 executor）
     segment_danmaku_lists = [
@@ -279,6 +408,13 @@ async def _stage_analyze_segments(pre: PreprocessOutput, options: PipelineOption
         hard_analyzer.analyze_async([d.content for d in seg_dms])
         for seg_dms in segment_danmaku_lists
     ])
+
+    if not settings.ENABLE_LLM_LABELING:
+        return _build_skipped_output(social_vars, segments, hard_metrics_list, progress)
+
+    context_provider = ContextProvider()
+    prompt_builder = PromptBuilder()
+    llm_client = LLMClient()
 
     async def _analyze_one(danmaku, segment, segment_danmaku, hard_metrics, segment_idx):
         try:
@@ -320,16 +456,33 @@ async def _stage_analyze_segments(pre: PreprocessOutput, options: PipelineOption
             for _, llm_result in zip(sample_danmaku, llm_results)
         ]
 
-    async def _analyze_segment(sample_danmaku, segment, segment_danmaku, hard_metrics, segment_idx):
-        """批量模式入口：优先段内批量，批量失败（解析/条数不符/请求错误）回退逐条重跑"""
+    async def _analyze_chunk(sample_danmaku, segment, segment_danmaku, hard_metrics, segment_idx):
+        """批量单元入口：失败按二分拆半重试，拆到单条才逐条兜底；返回记录与 sample_danmaku 顺序严格对齐"""
         try:
             return await _analyze_segment_batch(sample_danmaku, segment, segment_danmaku, hard_metrics, segment_idx)
         except Exception as e:
-            logger.warning(f"段 {segment_idx} 批量推理失败，回退逐条模式: {e}")
-            return await asyncio.gather(*[
-                _analyze_one(d, segment, segment_danmaku, hard_metrics, segment_idx)
-                for d in sample_danmaku
-            ])
+            if len(sample_danmaku) <= 1:
+                logger.warning(f"段 {segment_idx} 单条失败，保留缺失标签记录: {e}")
+                return await asyncio.gather(*[
+                    _analyze_one(d, segment, segment_danmaku, hard_metrics, segment_idx)
+                    for d in sample_danmaku
+                ])
+            midpoint = len(sample_danmaku) // 2
+            logger.warning(
+                f"段 {segment_idx} 批量推理失败（{len(sample_danmaku)} 条），拆半为 "
+                f"{midpoint}+{len(sample_danmaku) - midpoint} 重试: {e}"
+            )
+            halves = await asyncio.gather(
+                _analyze_chunk(sample_danmaku[:midpoint], segment, segment_danmaku, hard_metrics, segment_idx),
+                _analyze_chunk(sample_danmaku[midpoint:], segment, segment_danmaku, hard_metrics, segment_idx),
+            )
+            return [record for half in halves for record in half]
+
+    async def _analyze_segment(sample_danmaku, segment, segment_danmaku, hard_metrics, segment_idx):
+        """批量模式入口：优先段内整批，失败由 _analyze_chunk 二分重试后逐条兜底"""
+        return await _analyze_chunk(
+            sample_danmaku, segment, segment_danmaku, hard_metrics, segment_idx
+        )
 
     # 采样：频次去重 TOP_N 或每段前 N 条
     segment_samples = []
@@ -603,23 +756,33 @@ async def _stage_report(
             "view_count": crawl.meta.view_count,
             "danmaku_count": len(crawl.danmaku_list),
             "danmaku_source": crawl.danmaku_source,
+            "page_count": len(crawl.meta.pages) or 1,
+            "page_number": options.page_number or 1,
+            "all_pages": not options.split_pages and options.page_number is None,
+            "include_history": options.include_history,
+            "history_count": sum(1 for d in crawl.danmaku_list if d.source == "history"),
+            "total_duration": crawl.meta.total_duration,
             "pipeline_version": __version__,
             "batch_segment_analysis": options.settings.ENABLE_BATCH_SEGMENT_ANALYSIS,
+            "llm_labeling_enabled": options.settings.ENABLE_LLM_LABELING,
             "sampling": {"top_n": options.use_top_n, "freq_based": options.use_freq_based},
             **analysis.status_summary,
         }
         quality_metrics = _build_quality_metrics(analysis.records)
         if quality_metrics:
             video_metadata["quality_metrics"] = quality_metrics
+        kappa_records = _build_kappa_records(analysis) if options.settings.ENABLE_LLM_LABELING else None
         reports = reporter.generate_reports(
-            aggregated, kappa_records=_build_kappa_records(analysis), metadata=video_metadata
+            aggregated, kappa_records=kappa_records, metadata=video_metadata
         )
         reports["danmaku_raw"] = reporter.generate_raw_danmaku(crawl.danmaku_list)
+        reports.update(reporter.generate_corpus_datasets(pre))
+        reports["word_frequency"] = reporter.generate_word_frequency(pre, analysis.records)
         reports.update(_write_supplementary_reports(reporter, video_metadata, options, progress))
         progress("报告生成", "报告生成完成")
 
         llm_report_md = None
-        if settings.ENABLE_LLM_ANALYSIS_REPORT and video_metadata["analysis_status"] != "failed":
+        if settings.ENABLE_LLM_LABELING and settings.ENABLE_LLM_ANALYSIS_REPORT and video_metadata["analysis_status"] != "failed":
             progress("LLM报告", "正在生成社会语言学分析报告...")
             llm_report_path = await reporter.generate_llm_analysis_report(aggregated, metadata=video_metadata)
             if llm_report_path:
@@ -643,7 +806,8 @@ async def _stage_report(
 
         progress("报告打包", "正在打包报告...")
         title_part = _sanitize_zip_filename(crawl.meta.title) or bvid
-        zip_filename = f"[{bvid}]{title_part}.zip"
+        page_tag = f"[P{options.page_number}]" if options.page_number else ""
+        zip_filename = f"[{bvid}]{page_tag}{title_part}.zip"
         zip_path = os.path.join(options.use_output_dir, zip_filename)
         zip_valid = _package_reports_zip(
             reports, zip_path, progress, expected_bvid=bvid, source_dir=report_dir,

@@ -53,7 +53,7 @@ class ReportArchive:
             if metadata.get("analysis_sample_count", 1) != 0 and KAPPA_READY_FILENAME not in files:
                 raise ValueError("ZIP 缺少核心文件: kappa_ready.csv")
             status = metadata.get("analysis_status", "ok")
-            if status not in {"ok", "degraded", "failed"}:
+            if status not in {"ok", "degraded", "failed", "skipped"}:
                 raise ValueError("ZIP 分析状态无效")
             if require_completed and status == "failed":
                 raise ValueError("ZIP 仅保存失败分析档案，不能复用为完成结果")

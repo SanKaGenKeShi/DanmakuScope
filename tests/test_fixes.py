@@ -355,7 +355,7 @@ class TestFetchAllCidPassthrough:
                 pubdate=datetime(2025, 1, 1), cid=12345,
             )
 
-        async def fake_danmaku(bvid, cid=None):
+        async def fake_danmaku(bvid, cid=None, page=1, part=""):
             captured["cid"] = cid
             return [], "protobuf"
 
@@ -377,7 +377,7 @@ class TestFetchAllCidPassthrough:
                 pubdate=datetime(2025, 1, 1),
             )
 
-        async def fake_danmaku(bvid, cid=None):
+        async def fake_danmaku(bvid, cid=None, page=1, part=""):
             captured["cid"] = cid
             return [], "protobuf"
 

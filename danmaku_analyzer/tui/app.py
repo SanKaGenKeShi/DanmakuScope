@@ -243,6 +243,25 @@ class DanmakuTUI(App):
         padding: 0 1;
     }
 
+    #analysis-options {
+        display: none;
+        dock: bottom;
+        height: 3;
+        layout: horizontal;
+        align: left middle;
+        padding: 0 2;
+    }
+
+    #analysis-options Label {
+        width: auto;
+        margin-right: 1;
+    }
+
+    #analysis-options Switch {
+        width: auto;
+        margin-right: 3;
+    }
+
     #bottom-bar {
         display: none;
         dock: bottom;
@@ -374,6 +393,11 @@ class DanmakuTUI(App):
                 yield Button(i18n.t("compare.start"), variant="primary", id="btn-compare")
                 yield Button(i18n.t("btn.cancel_task"), variant="warning", id="btn-cancel-task-2", disabled=True)
                 yield Button(i18n.t("btn.clear"), id="btn-clear-2")
+        with Horizontal(id="analysis-options"):
+            yield Label(i18n.t("opt.split_pages"), id="opt-split-pages-label")
+            yield Switch(load_prefs().get("analysis_split_pages", False), id="sw-split-pages")
+            yield Label(i18n.t("opt.include_history"), id="opt-include-history-label")
+            yield Switch(load_prefs().get("analysis_include_history", False), id="sw-include-history")
         with Horizontal(id="bottom-bar"):
             yield Input(placeholder=i18n.t("input.placeholder"), id="bvid-input")
             yield Button(i18n.t("btn.analyze"), variant="primary", id="btn-analyze")
@@ -558,6 +582,7 @@ class DanmakuTUI(App):
         """切换主页/个体/复数/实时日志四种模式：内容区与底部输入区互斥显示，输出面板各自独立"""
         self._mode = mode
         self.query_one("#bottom-bar").styles.display = "block" if mode == "single" else "none"
+        self.query_one("#analysis-options").styles.display = "block" if mode == "single" else "none"
         self.query_one("#compare-controls").styles.display = "block" if mode == "compare" else "none"
         self.query_one("#home-panel").styles.display = "block" if mode == "home" else "none"
         self.query_one("#log-panel").styles.display = "block" if mode == "single" else "none"
@@ -616,10 +641,18 @@ class DanmakuTUI(App):
         if not input_str:
             self.notify(i18n.t("notify.empty_input"), severity="warning")
             return
-        self._task_worker = self.run_worker(self._run_analysis(input_str), exclusive=True)
+        split_pages = self.query_one("#sw-split-pages", Switch).value
+        include_history = self.query_one("#sw-include-history", Switch).value
+        save_prefs({
+            "analysis_split_pages": split_pages,
+            "analysis_include_history": include_history,
+        })
+        self._task_worker = self.run_worker(
+            self._run_analysis(input_str, split_pages, include_history), exclusive=True
+        )
         self._set_cancel_buttons_enabled(True)
 
-    async def _run_analysis(self, input_str: str) -> None:
+    async def _run_analysis(self, input_str: str, split_pages: bool = False, include_history: bool = False) -> None:
         from ..pipeline import analyze_video
 
         self._log_lines([f"▶ {i18n.t('log.start')} {input_str}"])
@@ -631,6 +664,8 @@ class DanmakuTUI(App):
             result = await analyze_video(
                 input_str=input_str,
                 progress_callback=progress_callback,
+                split_pages=split_pages,
+                include_history=include_history,
             )
             if not result.zip_valid:
                 raise RuntimeError(i18n.t("error.no_report", input=input_str))

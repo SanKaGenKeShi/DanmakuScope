@@ -119,3 +119,40 @@ class TestInputParserEdgeCases:
         result = self.parser.parse("av999999999")
         assert result.input_type == InputType.AV
         assert result.avid == 999999999
+
+    def test_bangumi_ep_url(self):
+        """番剧 EP 链接识别为 ep_id，避免被误读为 AV 号"""
+        result = self.parser.parse(
+            "https://www.bilibili.com/bangumi/play/ep1349281?spm_id_from=333.337.search-card.all.click"
+        )
+        assert result.input_type == InputType.URL
+        assert result.ep_id == "1349281"
+        assert result.avid is None
+        assert result.bvid is None
+
+    def test_fetch_all_merges_pages_with_offset(self):
+        """多P合并：按累计时长偏移时间轴，并标注分P序号与标题"""
+        import asyncio
+        from datetime import datetime
+        from danmaku_analyzer.crawler import BilibiliCrawler, DanmakuItem, VideoMeta
+
+        crawler = BilibiliCrawler()
+
+        async def fake_metadata(bvid):
+            return VideoMeta(
+                bvid=bvid, title="t", tname="游戏", pubdate=datetime(2025, 1, 1),
+                cid=11, pages=[
+                    {"page": 1, "cid": 11, "part": "P1", "duration": 100.0},
+                    {"page": 2, "cid": 22, "part": "P2", "duration": 200.0},
+                ], total_duration=300.0,
+            )
+
+        async def fake_danmaku(bvid, cid=None, page=1, part=""):
+            return [DanmakuItem(uid_hash="u", content=f"P{page}", time_sec=5.0,
+                                identity_type="real_user", page=page, part=part)], "protobuf"
+
+        crawler.fetch_video_metadata = fake_metadata
+        crawler.fetch_danmaku = fake_danmaku
+        _, items, _ = asyncio.run(crawler.fetch_all("BV1xx"))
+        assert len(items) == 2
+        assert [(d.page, d.time_sec, d.part) for d in items] == [(1, 5.0, "P1"), (2, 105.0, "P2")]

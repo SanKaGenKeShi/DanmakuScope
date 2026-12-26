@@ -6,6 +6,7 @@ resolve_credential patch 为未登录（避免 bilibili_api 冷导入与真实�
 """
 
 import pytest
+from textual.widgets import Input
 
 from danmaku_analyzer.config import get_settings
 from danmaku_analyzer.prefs import load_prefs, save_prefs
@@ -83,3 +84,30 @@ async def test_settings_open_and_cancel(isolated_data_root, no_credential):
         await pilot.click("#btn-cancel")
         await pilot.pause()
         assert not isinstance(pilot.app.screen, SettingsScreen)
+
+
+@pytest.mark.asyncio
+async def test_single_mode_options_forwarded(isolated_data_root, no_credential, monkeypatch):
+    save_prefs({"wizard_completed": True})
+    captured = {}
+
+    async def fake_analyze(input_str, progress_callback=None, split_pages=False, include_history=False):
+        captured.update(input_str=input_str, split_pages=split_pages, include_history=include_history)
+        from danmaku_analyzer.pipeline import AnalysisResult
+        return AnalysisResult(
+            bvid="BV1xx", title="t", tname="游戏", tags=[], segments_count=1,
+            aggregated_count=0, reports={}, zip_path="fake.zip", zip_valid=True,
+        )
+
+    monkeypatch.setattr("danmaku_analyzer.pipeline.analyze_video", fake_analyze)
+    async with DanmakuTUI().run_test(size=_SIZE) as pilot:
+        pilot.app._set_mode("single")
+        await pilot.pause()
+        pilot.app.query_one("#sw-split-pages").value = True
+        pilot.app.query_one("#sw-include-history").value = True
+        pilot.app.query_one("#bvid-input", Input).value = "BV1xx411c7mD"
+        pilot.app.action_analyze()
+        await pilot.pause()
+    assert captured == {"input_str": "BV1xx411c7mD", "split_pages": True, "include_history": True}
+    assert load_prefs().get("analysis_split_pages") is True
+    assert load_prefs().get("analysis_include_history") is True

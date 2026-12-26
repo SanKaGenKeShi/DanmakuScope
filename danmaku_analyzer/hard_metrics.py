@@ -8,7 +8,7 @@ import os
 import json
 import asyncio
 from typing import Dict, List, Tuple, Optional
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from collections import Counter
 
 import jieba
@@ -42,6 +42,17 @@ def _normalize_pos(pos: str) -> str:
     return _POS_ALIASES.get(cleaned.lower(), cleaned)
 
 
+# 词表中不收录的词性：x 为标点与非语素字，w 为纯符号
+_NON_WORD_POS = frozenset({"x", "w", "wp", "ws"})
+
+
+def _is_indexable_word(word: str, pos: str) -> bool:
+    """词频表收录判定：剔除标点符号与不含任何文字词素的条目，不影响硬统计口径"""
+    if pos in _NON_WORD_POS:
+        return False
+    return any(ch.isalnum() or "\u4e00" <= ch <= "\u9fff" for ch in word)
+
+
 @dataclass
 class HardMetricsResult:
     pos_distribution: Dict[str, float]  # 词性 -> 占比
@@ -53,6 +64,7 @@ class HardMetricsResult:
     total_danmaku_count: int
     total_word_count: int
     total_char_count: int
+    word_frequencies: List[Tuple[str, str, int]] = field(default_factory=list)
 
 
 class HardMetricsAnalyzer:
@@ -212,6 +224,7 @@ class HardMetricsAnalyzer:
     ) -> HardMetricsResult:
         pos_counter = Counter()
         syllable_counter = Counter()
+        word_counter = Counter()
         total_words = 0
         total_chars = 0
         punctuation_emoji_count = 0
@@ -232,6 +245,8 @@ class HardMetricsAnalyzer:
                 
                 pos_counter[pos] += 1
                 total_words += 1
+                if _is_indexable_word(word, pos):
+                    word_counter[(word.strip(), pos)] += 1
                 
                 word_len = len(word.strip())
                 if word_len == 1:
@@ -289,6 +304,9 @@ class HardMetricsAnalyzer:
             total_danmaku_count=total_danmaku,
             total_word_count=total_words,
             total_char_count=total_chars,
+            word_frequencies=[
+                (word, pos, count) for (word, pos), count in word_counter.most_common()
+            ],
         )
         
         logger.info(f"硬统计分析完成：{total_danmaku} 条弹幕，{total_words} 个词")

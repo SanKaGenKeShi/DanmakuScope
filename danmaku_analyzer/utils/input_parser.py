@@ -1,5 +1,5 @@
 """
-智能输入适配器 - 支持 BV号、完整 B 站链接、AV号（自动转换）
+智能输入适配器 - 支持 BV号、完整 B 站链接、AV号、番剧 EP 链接（自动转换）
 核心正则提取逻辑，AVBV 转换使用 bilibili-api
 """
 
@@ -26,13 +26,15 @@ class ParsedInput:
     bvid: Optional[str] = None
     avid: Optional[int] = None
     original_input: str = ""
-    
+    ep_id: Optional[str] = None
+
     def to_dict(self) -> dict:
         return {
             "input_type": self.input_type.value,
             "bvid": self.bvid,
             "avid": self.avid,
             "original_input": self.original_input,
+            "ep_id": self.ep_id,
         }
 
 
@@ -48,6 +50,13 @@ class InputParser:
         re.compile(r'https?://player\.bilibili\.com/player\.html\?.*?bvid=(BV[a-zA-Z0-9]{10})', re.IGNORECASE),
         re.compile(r'https?://player\.bilibili\.com/player\.html\?.*?aid=(\d+)', re.IGNORECASE),
     ]
+
+    EP_URL_PATTERN = re.compile(r'https?://www\.bilibili\.com/bangumi/play/ep(\d+)', re.IGNORECASE)
+
+    EP_ARC_PATTERN = re.compile(
+        r'"arc":\{"biz_type":\d+,"aid":\d+,"cid":\d+,"bvid":"(BV[a-zA-Z0-9]{10})"',
+        re.IGNORECASE,
+    )
     
     def parse(self, input_str: str) -> ParsedInput:
         input_str = input_str.strip()
@@ -102,6 +111,16 @@ class InputParser:
         return None
     
     def _parse_url(self, input_str: str) -> Optional[ParsedInput]:
+        ep_match = self.EP_URL_PATTERN.search(input_str)
+        if ep_match:
+            ep_id = ep_match.group(1)
+            logger.info(f"从 URL 解析到番剧 EP: ep{ep_id}")
+            return ParsedInput(
+                input_type=InputType.URL,
+                ep_id=ep_id,
+                original_input=input_str,
+            )
+
         for pattern in self.URL_PATTERNS:
             match = pattern.search(input_str)
             if match:
@@ -128,7 +147,7 @@ class InputParser:
                         avid=avid,
                         original_input=input_str,
                     )
-        
+
         return None
     
     async def resolve_to_bvid(self, parsed_input: ParsedInput) -> str:
@@ -136,6 +155,11 @@ class InputParser:
         if parsed_input.bvid:
             return parsed_input.bvid
         
+        if parsed_input.ep_id:
+            bvid = await self._resolve_ep_to_bvid(parsed_input.ep_id)
+            logger.info(f"EP 号转换成功: ep{parsed_input.ep_id} -> {bvid}")
+            return bvid
+
         if parsed_input.avid:
             try:
                 from bilibili_api import video
@@ -165,6 +189,26 @@ class InputParser:
         
         raise ValueError(f"无法转换为 BV 号: {parsed_input.original_input}")
     
+    async def _resolve_ep_to_bvid(self, ep_id: str) -> str:
+        """番剧 EP 页内嵌 arc JSON → BV 号（不依赖 pgc season 接口，单品集也能正确解析）"""
+        import httpx
+
+        url = f"https://www.bilibili.com/bangumi/play/ep{ep_id}"
+        headers = {
+            "User-Agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+            ),
+            "Referer": "https://www.bilibili.com/",
+        }
+        async with httpx.AsyncClient(headers=headers, follow_redirects=True, timeout=15.0) as client:
+            response = await client.get(url)
+            response.raise_for_status()
+        match = self.EP_ARC_PATTERN.search(response.text)
+        if not match:
+            raise ValueError(f"无法从番剧页面提取 BV 号: ep{ep_id}")
+        return 'BV' + match.group(1)[2:]
+
     async def _resolve_redirect(self, url: str) -> Optional[str]:
         import httpx
         try:
