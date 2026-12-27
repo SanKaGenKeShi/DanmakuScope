@@ -10,12 +10,13 @@ B 站弹幕社会语言学分析工具（命令行 + 终端图形界面）。采
 
 | 能力 | 说明                                                                                              |
 |------|---------------------------------------------------------------------------------------------------|
-| 弹幕获取 | protobuf 分段接口（主路径）+ XML 兜底，支持 BV/AV/URL 输入                                        |
+| 弹幕获取 | protobuf 分段接口（主路径）+ XML 兜底，支持 BV/AV/URL/番剧 EP 输入；默认抓取全部分 P 并合并，可选 `--split-pages` / `--page` / `--include-history` |
 | 预处理 | 用户级去重、基于密度的时序动态切分（ruptures PELT）                                               |
-| 硬统计 | 词类分布、音节结构、实词密度、正字法变体率（纯正则）                                              |
-| LLM 软标签 | 情感、合作原则、互动类型、句类、正字法状态（双路推理 + JSD 共识）                                 |
+| 硬统计 | 词类分布、词频表、音节结构、实词密度、正字法变体率（纯正则）                                         |
+| LLM 软标签 | 情感、合作原则、互动类型、句类、言语行为、正字法状态（双路推理 + JSD 共识）                          |
 | 统计推断 | Wilson 置信区间 + 样本量校验，可选单视频段间 Mann-Whitney U（默认关闭）                   |
 | 分析报告 | 可选调用 LLM 生成社会语言学语料分析报告                                                           |
+| 描述性统计 | `stats` 命令：从去重语料 CSV 或报告 ZIP 导出汇总、高频文本、书写形式与时间密度表                       |
 | 产出打包 | 全部产出自动打包为 `[BV号]视频标题.zip`                                                           |
 | 语料库比较 | 跨视频复数分析：同分区自动合并分析（冷热区配对/跨时段历时检验），跨分区比对（KW/Mann-Whitney U/Cliff's delta）+ 分区缺口补足建议 + R/Python 双后端可视化 |
 | 学术产出 | 方法论描述自动生成（单视频 methodology.md / 语料库级 corpus_methodology.md）+ LaTeX 表格片段 / APA 统计文本导出（推断文本覆盖 KW/逐对 MWU/配对 Wilcoxon/note 注记，含检验轴措辞） |
@@ -110,6 +111,14 @@ danmaku-analyzer analyze BV1xx411c7mD --freq-based --top-n 15
 # 跳过缓存强制重新爬取
 danmaku-analyzer analyze BV1xx411c7mD --no-cache
 
+# 多 P：默认合并为一份语料；分 P 独立分析 / 仅指定分 P / 补齐历史弹幕
+danmaku-analyzer analyze BV1xx411c7mD --split-pages
+danmaku-analyzer analyze BV1xx411c7mD --page 2
+danmaku-analyzer analyze BV1xx411c7mD --include-history
+
+# 语料描述性统计（默认优先读取去重语料表）
+danmaku-analyzer stats "[BV1xx]标题.zip" -o ./stats
+
 # 版本信息 / 当前配置
 danmaku-analyzer version
 danmaku-analyzer config
@@ -161,7 +170,10 @@ danmaku-tui
 [BV号]视频标题.zip
 ├── table_lexical_by_partition.csv      # 词类占比 × 分区
 ├── table_orthography.csv               # 正字法统计
-├── table_sentence_function.csv         # 言语行为分布
+├── table_sentence_function.csv         # 句类分布
+├── table_speech_act.csv                # 言语行为分布
+├── danmaku_dedup.csv                   # 按用户去重的清洗语料
+├── word_frequency.csv                  # 词频表
 ├── table_emotion.csv                   # 情感分布
 ├── table_interaction_type.csv          # 互动类型分布
 ├── table_consensus_stats.csv           # 共识水平统计
@@ -173,7 +185,7 @@ danmaku-tui
 ├── methodology.md                      # 方法论描述（可直接引用）
 ├── repro_manifest.json                 # 可复现环境快照（依赖版本/白名单配置，无敏感字段）
 ├── sociolinguistic_analysis_report.md  # LLM 分析报告（可选）
-└── 词类统计表.csv 等 8 份中文版          # 与上述聚合表/原始弹幕/HTML 报告同名双版，列头中文化，仅供阅读
+└── 词类统计表.csv 等 8 份中文版          # 7 份聚合表 + 原始弹幕表的中文列头版，仅供阅读
 ```
 
 英文版保持契约名供程序回读（语料库聚合/导出消费英文版）；中文版为同名双产出，解压工具对中文名支持异常时不影响英文版完整性。
@@ -185,8 +197,8 @@ danmaku-tui
 - **分析状态**：`analysis_status` 区分 `ok`、`degraded`（部分请求失败）和 `failed`（无有效标签）。失败记录仍以权重 `0.2` 保留供复核，未知维度不进入标签分布；全部标签失败时保留原始弹幕与硬统计档案，CLI/TUI 明示失败。
 - **档案保护**：每次视频分析使用独立中间目录，ZIP 经全成员 CRC、必需文件及 BV 号校验后原子归档；打包失败保留源文件，失败分析不会覆盖已有成功 ZIP。`--resume` 与报告复用只接受完整且非失败的档案。
 - **语料库比较**：`CORPUS_ZONE_POLICY=all` 时冷热区分别检验，每项指标按有效唯一视频数检查门槛；单分区冷热区配对检验保留，所有 p 值仍未作多重比较校正。可视化分布图直接使用同包 `corpus_summary.csv`。
-- **旧报告兼容**：旧 ZIP 缺少分母时会告警并使用弹幕数作兼容估计；升级或重新聚合不能自动修正旧统计。需要新口径结果时重新分析源视频（复数分析使用 `--no-reuse`，不同时使用 `--resume`）。Prompt 模板未变，`PROMPT_VERSION` 仍为 `v2.3.0`；Prompt 版本相同不代表新旧统计口径相同。
-- **文本归一化（v0.4.0-beta）**：弹幕内容统一执行 Unicode NFC 归一（含换行统一与控制字符去除），保障分词与硬统计可复现，`danmaku_raw.csv` 存归一后文本；爬虫缓存 schema 升至 v2，升级后旧缓存一次性失效并按新口径重拉。
+- **旧报告兼容**：旧 ZIP 缺少分母时会告警并使用弹幕数作兼容估计；升级或重新聚合不能自动修正旧统计。需要新口径结果时重新分析源视频（复数分析使用 `--no-reuse`，不同时使用 `--resume`）。`PROMPT_VERSION` 为 `v2.4.0`（新增言语行为维度）；Prompt 版本相同不代表新旧统计口径相同。
+- **文本归一化（v0.4.0-beta）**：弹幕内容统一执行 Unicode NFC 归一（含换行统一与控制字符去除），保障分词与硬统计可复现，`danmaku_raw.csv` 存归一后文本；爬虫缓存 schema 升至 v3，升级后旧缓存一次性失效并按新口径重拉。
 
 ---
 
@@ -220,6 +232,7 @@ danmaku_analyzer/
 ├── report_schema.py        # 报告表名与指标列单一数据源（文件名/列组/统计列）
 ├── methodology.py          # 方法论描述生成（methodology.md）
 ├── exporter.py             # 多格式导出（LaTeX/APA）
+├── corpus_stats.py         # 语料描述性统计（客观规则指标）
 ├── reproducibility.py      # 可复现 manifest（运行环境快照）
 ├── cache_manager.py        # 缓存管理（Pickle, 12h TTL）
 ├── corpus_store.py         # 语料库索引（corpus_index.json）
