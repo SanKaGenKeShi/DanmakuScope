@@ -35,6 +35,7 @@ from .report_schema import (
     TABLE_LEXICAL,
     TABLE_ORTHOGRAPHY,
     TABLE_SENTENCE_FUNCTION,
+    TABLE_SPEECH_ACT,
     TABLE_SPECS,
     VIDEOS_CSV_FILENAME,
 )
@@ -348,7 +349,7 @@ class CorpusBuilder:
             return "llm_record_count"
         if filename == TABLE_ORTHOGRAPHY and column.startswith("hard_"):
             return "total_char_count"
-        if filename in {TABLE_EMOTION, TABLE_SENTENCE_FUNCTION, TABLE_INTERACTION_TYPE, TABLE_ORTHOGRAPHY}:
+        if filename in {TABLE_EMOTION, TABLE_SENTENCE_FUNCTION, TABLE_SPEECH_ACT, TABLE_INTERACTION_TYPE, TABLE_ORTHOGRAPHY}:
             return "label_weight_sum"
         return "danmaku_count"
 

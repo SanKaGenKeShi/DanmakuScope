@@ -98,6 +98,8 @@ class CrawlOutput:
     meta: VideoMeta
     danmaku_list: List[DanmakuItem]
     danmaku_source: str = "protobuf"
+    history_days: int = 0
+    history_failed_days: int = 0
 
 
 @dataclass
@@ -317,18 +319,25 @@ async def _stage_crawl(bvid: str, options: PipelineOptions) -> CrawlOutput:
             options.progress("数据获取", "警告：protobuf 失败，XML 兜底数据有数量上限，本次结果不缓存")
         options.progress("数据获取", f"获取成功: {meta.title} ({len(danmaku_list)} 条弹幕)")
 
+    history_days = 0
+    history_failed_days = 0
     if options.include_history:
         current_count = len(danmaku_list)
         if cached_history is not None:
-            history_items = cached_history
+            history_items = cached_history["items"]
+            history_days = cached_history.get("total_days", 0)
+            history_failed_days = len(cached_history.get("failed_days", []))
             options.progress("历史弹幕", f"历史弹幕缓存命中: {len(history_items)} 条")
         else:
-            history_items = await crawler.fetch_history_danmaku(
+            history_result = await crawler.fetch_history_danmaku(
                 bvid, cid=meta.pages[0]["cid"] if meta.pages else meta.cid,
                 progress=options.progress,
             )
+            history_items = history_result["items"]
+            history_days = history_result["total_days"]
+            history_failed_days = len(history_result["failed_days"])
             if credential is not None and not options.no_cache:
-                cache.set(history_cache_key, history_items)
+                cache.set(history_cache_key, history_result)
         if history_items:
             page_no = options.page_number or 1
             part = meta.pages[0]["part"] if meta.pages else ""
@@ -341,7 +350,12 @@ async def _stage_crawl(bvid: str, options: PipelineOptions) -> CrawlOutput:
                 seen.add(key)
             options.progress("历史弹幕", f"合并补齐 {len(danmaku_list) - current_count} 条，总计 {len(danmaku_list)} 条")
 
-    return CrawlOutput(meta=meta, danmaku_list=danmaku_list, danmaku_source=danmaku_source)
+    if options.include_history:
+        options.progress("历史弹幕", f"历史日期 {history_days} 天，失败 {history_failed_days} 天")
+    return CrawlOutput(
+        meta=meta, danmaku_list=danmaku_list, danmaku_source=danmaku_source,
+        history_days=history_days, history_failed_days=history_failed_days,
+    )
 
 
 async def _stage_preprocess(crawl: CrawlOutput, progress: ProgressCallback) -> PreprocessOutput:
@@ -643,7 +657,7 @@ def _write_supplementary_reports(
             video_metadata, sampling={"freq_based": options.use_freq_based, "top_n": options.use_top_n}
         )
     except OSError as e:
-        logger.warning(f"methodology.md 写出失败，跳过该产出: {e}")
+        logger.warning(f"methodology.md 写出失败，跳过该产出: {e}", exc_info=True)
         progress("报告生成", f"警告：methodology.md 写出失败（{e}），已跳过")
     try:
         reports["repro_manifest"] = ReproManifestBuilder().write(
@@ -761,6 +775,8 @@ async def _stage_report(
             "all_pages": not options.split_pages and options.page_number is None,
             "include_history": options.include_history,
             "history_count": sum(1 for d in crawl.danmaku_list if d.source == "history"),
+            "history_days": crawl.history_days,
+            "history_failed_days": crawl.history_failed_days,
             "total_duration": crawl.meta.total_duration,
             "pipeline_version": __version__,
             "batch_segment_analysis": options.settings.ENABLE_BATCH_SEGMENT_ANALYSIS,

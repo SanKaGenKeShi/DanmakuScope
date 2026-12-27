@@ -1,4 +1,4 @@
-"""LLM 输出数据模型 - 四维分析输出类型定义与序列化"""
+"""LLM 输出数据模型 - 多维分析输出类型定义与序列化"""
 
 from dataclasses import dataclass
 from enum import Enum
@@ -38,6 +38,12 @@ class SentenceFunctionOutput(BaseModel):
     confidence: float = Field(default=0.5, ge=0.0, le=1.0)
 
 
+class SpeechActOutput(BaseModel):
+    """言语行为类型输出（Searle 分类）"""
+    label: Literal["assertive", "expressive", "directive", "commissive", "declarative"] = "assertive"
+    confidence: float = Field(default=0.5, ge=0.0, le=1.0)
+
+
 class OrthographyOutput(BaseModel):
     """正字法状态输出"""
     status: Literal["standard", "community_variant", "non_standard_typo"] = "standard"
@@ -59,6 +65,7 @@ class LLMOutput:
     interaction_type: InteractionTypeOutput | None
     sentence_function: SentenceFunctionOutput | None
     orthography: OrthographyOutput | None
+    speech_act: SpeechActOutput | None = None
 
     def to_dict(self) -> dict:
         return {
@@ -89,6 +96,9 @@ class LLMOutput:
         validated["sentence_function"] = None
         if data.get("sentence_function") is not None:
             validated["sentence_function"] = cls.parse_sentence(data).model_dump()
+        validated["speech_act"] = None
+        if data.get("speech_act") is not None:
+            validated["speech_act"] = SpeechActOutput.model_validate(data["speech_act"]).model_dump()
         return cls.from_dict(validated)
 
     @staticmethod
@@ -106,6 +116,7 @@ class LLMOutput:
             cooperative_principle=CooperativePrincipleOutput(),
             interaction_type=InteractionTypeOutput(),
             sentence_function=SentenceFunctionOutput(),
+            speech_act=SpeechActOutput(),
             orthography=OrthographyOutput(),
         )
 
@@ -117,6 +128,7 @@ class LLMOutput:
             "cooperative_principle": CooperativePrincipleOutput,
             "interaction_type": InteractionTypeOutput,
             "sentence_function": SentenceFunctionOutput,
+            "speech_act": SpeechActOutput,
             "orthography": OrthographyOutput,
         }
         return cls(**{

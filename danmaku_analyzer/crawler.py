@@ -271,8 +271,8 @@ class BilibiliCrawler:
         bvid: str,
         cid: int,
         progress: Optional[Callable[[str, str], None]] = None,
-    ) -> List[DanmakuItem]:
-        """逐日拉取历史弹幕池并按弹幕 ID 去重；需登录凭证，依赖日期锚点，单日上限 1000 条"""
+    ) -> dict:
+        """逐日拉取历史弹幕池并按弹幕 ID 去重；返回 items/total_days/failed_days"""
         if self.credential is None or not getattr(self.credential, "sessdata", ""):
             raise ValueError("历史弹幕接口需要 B 站登录凭证，请先执行 login")
         v = video.Video(bvid=bvid, credential=self.credential)
@@ -293,8 +293,10 @@ class BilibiliCrawler:
         logger.info(f"历史弹幕日期索引: {len(sorted_days)} 天")
 
         by_id = {}
+        failed_days = []
         for idx, day_str in enumerate(sorted_days, 1):
             day = date.fromisoformat(day_str)
+            raw = []
             for attempt in range(3):
                 try:
                     raw = await v.get_danmakus(cid=cid, date=day)
@@ -302,7 +304,7 @@ class BilibiliCrawler:
                 except Exception as e:
                     if attempt == 2:
                         logger.warning(f"历史弹幕获取失败 {day_str}: {e}")
-                        raw = []
+                        failed_days.append(day_str)
                     else:
                         await asyncio.sleep(0.6 * (attempt + 1))
             for dm in raw:
@@ -326,10 +328,14 @@ class BilibiliCrawler:
                 identity_type=identity_type,
                 source="history",
             ))
-        logger.info(f"历史弹幕补齐完成: {len(items)} 条（按弹幕 ID 去重）")
+        logger.info(f"历史弹幕补齐完成: {len(items)} 条（按弹幕 ID 去重），失败 {len(failed_days)}/{len(sorted_days)} 天")
         if progress:
-            progress("历史弹幕", f"补齐完成: {len(items)} 条")
-        return items
+            progress("历史弹幕", f"补齐完成: {len(items)} 条，失败 {len(failed_days)}/{len(sorted_days)} 天")
+        return {
+            "items": items,
+            "total_days": len(sorted_days),
+            "failed_days": failed_days,
+        }
 
     @staticmethod
     def _resolve_uid(dm) -> tuple[str, str]:

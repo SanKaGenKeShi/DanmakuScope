@@ -18,7 +18,7 @@ BVID_A = "BV1aaaaaaaaa"
 BVID_B = "BV1bbbbbbbbb"
 CORE_FILES = (
     "metadata.json", "table_lexical_by_partition.csv", "table_orthography.csv",
-    "table_sentence_function.csv", "table_emotion.csv", "table_interaction_type.csv",
+    "table_sentence_function.csv", "table_speech_act.csv", "table_emotion.csv", "table_interaction_type.csv",
     "table_consensus_stats.csv", "heatmap_data.json", "danmaku_raw.csv", "kappa_ready.csv",
 )
 

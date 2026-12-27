@@ -14,7 +14,7 @@ import pandas as pd
 
 from .config import get_settings
 from .llm_config import get_llm_settings
-from .llm_models import EmotionOutput, InteractionTypeOutput, OrthographyOutput, SentenceFunctionOutput
+from .llm_models import EmotionOutput, InteractionTypeOutput, OrthographyOutput, SentenceFunctionOutput, SpeechActOutput
 from .aggregator import AggregatedData
 from .report_schema import (
     DEDUP_CORPUS_FILENAME,
@@ -30,6 +30,7 @@ from .report_schema import (
     TABLE_LEXICAL,
     TABLE_ORTHOGRAPHY,
     TABLE_SENTENCE_FUNCTION,
+    TABLE_SPEECH_ACT,
 )
 from .utils.logger import get_logger
 
@@ -45,6 +46,8 @@ _KAPPA_LLM_FIELDS = [
     ("interaction_type_confidence", "interaction_type", "confidence", 0),
     ("sentence_function_label", "sentence_function", "label", ""),
     ("sentence_function_confidence", "sentence_function", "confidence", 0),
+    ("speech_act_label", "speech_act", "label", ""),
+    ("speech_act_confidence", "speech_act", "confidence", 0),
     ("orthography_status", "orthography", "status", ""),
     ("orthography_confidence", "orthography", "confidence", 0),
 ]
@@ -54,6 +57,7 @@ _ZH_TABLE_FILENAMES = {
     TABLE_LEXICAL: "词类统计表.csv",
     TABLE_ORTHOGRAPHY: "正字法统计表.csv",
     TABLE_SENTENCE_FUNCTION: "句类分布表.csv",
+    TABLE_SPEECH_ACT: "言语行为分布表.csv",
     TABLE_EMOTION: "情感分布表.csv",
     TABLE_INTERACTION_TYPE: "互动类型分布表.csv",
     TABLE_CONSENSUS_STATS: "共识统计表.csv",
@@ -103,6 +107,7 @@ _ZH_LABEL_VALUES = {
     "info_request": "信息询问", "expression": "情感表达", "other": "其他",
     "assertion": "陈述", "question": "疑问", "exclamation": "感叹",
     "directive": "祈使", "fragment": "碎片",
+    "assertive": "断言", "expressive": "表达", "commissive": "承诺", "declarative": "宣告",
     "standard": "规范书写", "community_variant": "社区变体", "non_standard_typo": "非规范错字",
     "hot_zone": "热区", "cold_zone": "冷区",
 }
@@ -144,6 +149,7 @@ class Reporter:
         reports["lexical_by_partition"] = self._generate_lexical_table(aggregated_data)
         reports["orthography"] = self._generate_orthography_table(aggregated_data)
         reports["sentence_function"] = self._generate_sentence_function_table(aggregated_data)
+        reports["speech_act"] = self._generate_speech_act_table(aggregated_data)
         reports["emotion"] = self._generate_emotion_table(aggregated_data)
         reports["interaction_type"] = self._generate_interaction_type_table(aggregated_data)
         reports["consensus_stats"] = self._generate_consensus_table(aggregated_data)
@@ -458,6 +464,10 @@ class Reporter:
         rows = [self._label_row(item, "sentence_function", item.sentence_function_distribution, SentenceFunctionOutput, "label") for item in data]
         return self._write_dataframe(rows, TABLE_SENTENCE_FUNCTION, "句类分布表")
 
+    def _generate_speech_act_table(self, data: List[AggregatedData]) -> str:
+        rows = [self._label_row(item, "speech_act", item.speech_act_distribution, SpeechActOutput, "label") for item in data]
+        return self._write_dataframe(rows, TABLE_SPEECH_ACT, "言语行为分布表")
+
     def _generate_emotion_table(self, data: List[AggregatedData]) -> str:
         rows = []
         for item in data:
@@ -529,6 +539,7 @@ class Reporter:
             "cooperative_principle_violated", "cooperative_principle_maxim",
             "interaction_type_label", "interaction_type_confidence",
             "sentence_function_label", "sentence_function_confidence",
+            "speech_act_label", "speech_act_confidence",
             "orthography_status", "orthography_confidence",
         ]
         fieldnames.extend(llm_fields)

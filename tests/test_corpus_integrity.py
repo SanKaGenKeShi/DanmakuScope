@@ -54,6 +54,10 @@ def full_tables():
             row(label_weight_sum=6.0, valid_label_count=6, interrogative=1.0),
             row("cold_zone", 20, label_weight_sum=4.0, valid_label_count=4, declarative=1.0),
         ],
+        "table_speech_act.csv": [
+            row(label_weight_sum=6.0, valid_label_count=6, assertive=1.0),
+            row("cold_zone", 20, label_weight_sum=4.0, valid_label_count=4, expressive=1.0),
+        ],
         "table_interaction_type.csv": [
             row(label_weight_sum=2.0, valid_label_count=2, technical_exchange=1.0),
             row("cold_zone", 20, label_weight_sum=8.0, valid_label_count=8, emotional_resonance=1.0),
@@ -89,12 +93,14 @@ class TestCorpusDenominatorIntegrity:
         assert summary.scalars["cooperative_principle_violation_rate"] == pytest.approx(0.1)
         expected = {"positive": 0.2, "negative": 0.8, "pos_n": 0.1, "pos_v": 0.9,
                     "syllable_one": 0.1, "syllable_two": 0.9, "interrogative": 0.6,
-                    "declarative": 0.4, "technical_exchange": 0.2, "emotional_resonance": 0.8,
+                    "declarative": 0.4, "assertive": 0.6, "expressive": 0.4,
+                    "technical_exchange": 0.2, "emotional_resonance": 0.8,
                     "soft_standard": 0.2, "soft_community_variant": 0.8,
                     "hard_typo": (0.5 * 20 + 0.1 * 360) / 380}
         assert summary.distributions == pytest.approx(expected)
         for pair in [("positive", "negative"), ("pos_n", "pos_v"), ("syllable_one", "syllable_two"),
-                     ("interrogative", "declarative"), ("technical_exchange", "emotional_resonance"),
+                     ("interrogative", "declarative"), ("assertive", "expressive"),
+                     ("technical_exchange", "emotional_resonance"),
                      ("soft_standard", "soft_community_variant")]:
             assert sum(summary.distributions[key] for key in pair) == pytest.approx(1.0)
         assert not NON_DIST_COLUMNS.intersection(summary.distributions)

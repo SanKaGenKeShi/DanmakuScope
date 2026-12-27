@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 
 import pytest
 
@@ -53,7 +54,7 @@ def _simple_payload(n):
 class TestBatchPrompts:
 
     def test_prompt_version_bumped(self):
-        assert get_llm_settings().PROMPT_VERSION == "v2.3.0"
+        assert get_llm_settings().PROMPT_VERSION == "v2.4.0"
 
     def test_complex_batch_template(self):
         builder = PromptBuilder()
@@ -126,3 +127,41 @@ class TestAnalyzeBatch:
         results = asyncio.run(client.analyze_batch(complex_pc, simple_pc, 1))
         assert len(results) == 1
         assert results[0].consensus_level == ConsensusLevel.HIGH
+
+
+class TestSpeechActDimension:
+
+    def test_prompt_contains_speech_act_labels(self):
+        from danmaku_analyzer.prompt_builder import SPEECH_ACT_LABELS
+        pc = PromptBuilder().build_complex_prompt("游戏", ["动作"], "帅")
+        assert "speech_act" in pc.system_prompt
+        for label in SPEECH_ACT_LABELS.split(" | "):
+            assert label in pc.system_prompt
+        batch = PromptBuilder().build_system_prompt_batch("游戏", ["动作"])
+        assert "speech_act" in batch
+
+    def test_speech_act_optional_on_response(self):
+        from danmaku_analyzer.llm_models import LLMOutput
+        base = {
+            "emotion": {"label": "neutral", "confidence": 0.9},
+            "cooperative_principle": {"violated": False, "maxim": None},
+            "interaction_type": {"label": "other", "confidence": 0.9},
+            "orthography": {"status": "standard", "confidence": 0.9},
+        }
+        assert LLMOutput.from_response(base).speech_act is None
+        with_act = dict(base, speech_act={"label": "expressive", "confidence": 0.8})
+        assert LLMOutput.from_response(with_act).speech_act.label == "expressive"
+
+    def test_speech_act_zh_table_columns(self, tmp_path):
+        from danmaku_analyzer.aggregator import AggregatedData
+        from danmaku_analyzer.reporter import Reporter, _translate_column
+        assert _translate_column("assertive") == "断言"
+        assert _translate_column("commissive") == "承诺"
+        reporter = Reporter(output_dir=str(tmp_path))
+        item = AggregatedData(tname="游戏", zone_type="hot_zone")
+        item.speech_act_distribution = {"assertive": 0.6, "expressive": 0.4}
+        item.label_weight_sums["speech_act"] = 10.0
+        item.valid_label_counts["speech_act"] = 10
+        reports = reporter.generate_reports([item], metadata={"bvid": "BV1x"})
+        assert os.path.exists(reports["speech_act"])
+        assert os.path.exists(os.path.join(str(tmp_path), "言语行为分布表.csv"))

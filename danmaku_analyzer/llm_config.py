@@ -173,7 +173,7 @@ class LLMSettings(BaseSettings):
     )
     
     PROMPT_VERSION: str = Field(
-        default="v2.3.0", 
+        default="v2.4.0",
         description="Prompt 版本",
         json_schema_extra={"reproducible": True}
     )

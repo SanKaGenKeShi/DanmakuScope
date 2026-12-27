@@ -415,6 +415,30 @@ async def _generate_corpus_llm_report(builder, result, stats_csv_path: Optional[
 
 @cli.command()
 @click.argument('source_path')
+@click.option('--output', '-o', default=None, help='统计表输出目录（默认当前目录）')
+@click.option('--top-n', default=30, type=click.IntRange(min=1), help='高频条目取前 N 条')
+@click.option('--use-raw', is_flag=True, default=False, help='报告 ZIP 内改用原始弹幕表（默认优先去重语料表）')
+def stats(source_path: str, output: Optional[str], top_n: int, use_raw: bool):
+    """语料描述性统计：从 CSV 或报告 ZIP 导出汇总、高频文本、书写形式与时间密度表"""
+    from .corpus_stats import CorpusStats, load_corpus
+
+    if not os.path.exists(source_path):
+        console.print(f"[red]输入文件不存在: {source_path}[/red]")
+        sys.exit(1)
+    try:
+        df = load_corpus(source_path, prefer_dedup=not use_raw)
+        paths = CorpusStats(df, top_n=top_n).export(output or os.getcwd())
+        console.print(f"[bold green]描述性统计完成[/bold green]（{len(df)} 条）")
+        for key, path in paths.items():
+            console.print(f"  {key}: {path}")
+    except Exception as e:
+        console.print(f"[red]统计失败: {e}[/red]")
+        logger.error(f"统计失败: {e}", exc_info=True)
+        sys.exit(1)
+
+
+@cli.command()
+@click.argument('source_path')
 @click.option('--format', '-f', 'fmt', type=click.Choice(['latex', 'apa'], case_sensitive=False), required=True, help='导出格式：latex 表格片段 / apa 统计报告文本')
 @click.option('--output', '-o', default=None, help='导出文件输出目录（默认当前目录）')
 def export(source_path: str, fmt: str, output: Optional[str]):

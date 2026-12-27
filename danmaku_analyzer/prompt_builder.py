@@ -27,6 +27,15 @@ SENTENCE_FUNCTION_TYPES = (
 )
 SENTENCE_FUNCTION_LABELS = " | ".join(label for label, _ in SENTENCE_FUNCTION_TYPES)
 
+SPEECH_ACT_TYPES = (
+    ("assertive", "断言类：陈述事实、观点或描述"),
+    ("expressive", "表达类：抒发情感、态度或评价"),
+    ("directive", "指令类：请求、建议或要求对方行动"),
+    ("commissive", "承诺类：承诺自己将来做某事"),
+    ("declarative", "宣告类：以话语本身改变状态或宣布事项"),
+)
+SPEECH_ACT_LABELS = " | ".join(label for label, _ in SPEECH_ACT_TYPES)
+
 
 class PromptBuilder:
     
@@ -43,7 +52,8 @@ class PromptBuilder:
         )
         
         sf_lines = "\n".join(f"   - {label}: {desc}" for label, desc in SENTENCE_FUNCTION_TYPES)
-        
+        sa_lines = "\n".join(f"   - {label}: {desc}" for label, desc in SPEECH_ACT_TYPES)
+
         system_prompt = f"""你是一位严谨的社会语言学家。当前分析的弹幕语料出自B站【{tname}】分区。
 该分区典型的语言风格特征为：{register_hint}。
 该视频的社群标签倾向于：{tag_context}。
@@ -86,9 +96,11 @@ class PromptBuilder:
    - info_request: 信息请求
    - expression: 情感表达
    - other: 其他
-4. sentence_function（言语行为/句类）：
+4. sentence_function（句类）：
 {sf_lines}
-5. orthography（正字法状态）：
+5. speech_act（言语行为类型）：
+{sa_lines}
+6. orthography（正字法状态）：
    - standard: 标准汉语
    - community_variant: 社群变体（梗、谐音、缩写等）
    - non_standard_typo: 非标准笔误
@@ -112,7 +124,7 @@ class PromptBuilder:
     
     def build_sentence_function_prompt(self, danmaku_content: str) -> str:
         sf_block = "\n".join(f"- {label}: {desc}" for label, desc in SENTENCE_FUNCTION_TYPES)
-        return f"""请判断以下弹幕的言语行为类型（句类）。
+        return f"""请判断以下弹幕的句类。
 
 【待分析弹幕】
 {danmaku_content}
@@ -154,6 +166,7 @@ class PromptBuilder:
         marker = "【输出格式要求】"
         head = base.split(marker)[0]
         sf_lines = "\n".join(f"   - {label}: {desc}" for label, desc in SENTENCE_FUNCTION_TYPES)
+        sa_lines = "\n".join(f"   - {label}: {desc}" for label, desc in SPEECH_ACT_TYPES)
         return f"""{head}【输出格式要求（批量模式）】
 输入为多条编号弹幕，请对每一条独立分析，并将结果按输入编号顺序放入 items 数组。
 严格要求：items 元素个数必须与输入条数完全一致，不得遗漏或合并任何一条。
@@ -166,6 +179,7 @@ class PromptBuilder:
             "cooperative_principle": {{"violated": false, "maxim": "quality | quantity | relation | manner"}},
             "interaction_type": {{"label": "check_in | identity_claim | mocking | info_request | expression | other", "confidence": 0.88}},
             "sentence_function": {{"label": "{SENTENCE_FUNCTION_LABELS}", "confidence": 0.92}},
+            "speech_act": {{"label": "{SPEECH_ACT_LABELS}", "confidence": 0.90}},
             "orthography": {{
                 "status": "standard | community_variant | non_standard_typo",
                 "confidence": 0.98
@@ -187,9 +201,11 @@ class PromptBuilder:
    - info_request: 信息请求
    - expression: 情感表达
    - other: 其他
-4. sentence_function（言语行为/句类）：
+4. sentence_function（句类）：
 {sf_lines}
-5. orthography（正字法状态）：
+5. speech_act（言语行为类型）：
+{sa_lines}
+6. orthography（正字法状态）：
    - standard: 标准汉语
    - community_variant: 社群变体（梗、谐音、缩写等）
    - non_standard_typo: 非标准笔误

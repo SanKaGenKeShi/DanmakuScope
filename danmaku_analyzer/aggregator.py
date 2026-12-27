@@ -36,6 +36,7 @@ class AggregatedData:
     
     emotion_distribution: Dict[str, float] = field(default_factory=dict)
     sentence_function_distribution: Dict[str, float] = field(default_factory=dict)
+    speech_act_distribution: Dict[str, float] = field(default_factory=dict)
     interaction_type_distribution: Dict[str, float] = field(default_factory=dict)
     orthography_status_distribution: Dict[str, float] = field(default_factory=dict)
     cooperative_principle_violation_rate: Optional[float] = None
@@ -77,6 +78,7 @@ class AggregatedData:
             "soft_labels": {
                 "emotion_distribution": self.emotion_distribution,
                 "sentence_function_distribution": self.sentence_function_distribution,
+                "speech_act_distribution": self.speech_act_distribution,
                 "interaction_type_distribution": self.interaction_type_distribution,
                 "orthography_status_distribution": self.orthography_status_distribution,
                 "cooperative_principle_violation_rate": round(self.cooperative_principle_violation_rate, 4) if self.cooperative_principle_violation_rate is not None else None,
@@ -107,6 +109,7 @@ class AggregatedData:
             "degraded_record_count": self.degraded_record_count,
             "emotion_distribution": self.emotion_distribution,
             "sentence_function_distribution": self.sentence_function_distribution,
+            "speech_act_distribution": self.speech_act_distribution,
             "interaction_type_distribution": self.interaction_type_distribution,
             "orthography_status_distribution": self.orthography_status_distribution,
             "cooperative_principle_violation_rate": self.cooperative_principle_violation_rate,
@@ -240,6 +243,7 @@ class Aggregator:
         dimensions = (
             ("emotion", "label", "emotion_distribution"),
             ("sentence_function", "label", "sentence_function_distribution"),
+            ("speech_act", "label", "speech_act_distribution"),
             ("interaction_type", "label", "interaction_type_distribution"),
             ("orthography", "status", "orthography_status_distribution"),
             ("cooperative_principle", "violated", None),

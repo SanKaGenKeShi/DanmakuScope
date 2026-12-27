@@ -156,3 +156,31 @@ class TestInputParserEdgeCases:
         _, items, _ = asyncio.run(crawler.fetch_all("BV1xx"))
         assert len(items) == 2
         assert [(d.page, d.time_sec, d.part) for d in items] == [(1, 5.0, "P1"), (2, 105.0, "P2")]
+
+
+def test_history_failed_days_summary(monkeypatch):
+    """历史弹幕抓取汇总失败天数，供进度与元数据披露"""
+    import asyncio
+    from datetime import date
+    from danmaku_analyzer.crawler import BilibiliCrawler, DanmakuItem
+
+    class FakeVideo:
+        def __init__(self, bvid=None, credential=None):
+            pass
+
+        async def get_history_danmaku_index(self, cid, date=None):
+            return ["2025-01-01", "2025-01-02"]
+
+        async def get_danmakus(self, cid, date=None):
+            if date == date.fromisoformat("2025-01-02"):
+                raise RuntimeError("限流")
+            dm = type("DM", (), {"id_": 1, "text": "弹幕", "dm_time": 1.0, "crc32_id": "u1", "uid": 0})()
+            return [dm]
+
+    monkeypatch.setattr("danmaku_analyzer.crawler.video.Video", FakeVideo)
+    cred = type("Cred", (), {"sessdata": "x"})()
+    result = asyncio.run(BilibiliCrawler(credential=cred).fetch_history_danmaku("BV1xx411c7mD", 123))
+    assert result["total_days"] == 2
+    assert result["failed_days"] == ["2025-01-02"]
+    assert len(result["items"]) == 1
+    assert result["items"][0].source == "history"

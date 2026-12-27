@@ -11,6 +11,7 @@ from typing import Dict, List
 TABLE_LEXICAL = "table_lexical_by_partition.csv"
 TABLE_ORTHOGRAPHY = "table_orthography.csv"
 TABLE_SENTENCE_FUNCTION = "table_sentence_function.csv"
+TABLE_SPEECH_ACT = "table_speech_act.csv"
 TABLE_EMOTION = "table_emotion.csv"
 TABLE_INTERACTION_TYPE = "table_interaction_type.csv"
 TABLE_CONSENSUS_STATS = "table_consensus_stats.csv"
@@ -37,6 +38,7 @@ TABLE_SPECS: Dict[str, List[str]] = {
     TABLE_CONSENSUS_STATS: ["high_consensus_rate", "medium_consensus_rate", "low_consensus_rate", "avg_weight_multiplier"],
     TABLE_EMOTION: ["cooperative_principle_violation_rate"],
     TABLE_SENTENCE_FUNCTION: [],
+    TABLE_SPEECH_ACT: [],
     TABLE_INTERACTION_TYPE: [],
     TABLE_ORTHOGRAPHY: [],
 }
@@ -46,6 +48,7 @@ SINGLE_VIDEO_TABLES: Dict[str, str] = {
     TABLE_LEXICAL: "词类统计",
     TABLE_ORTHOGRAPHY: "正字法统计",
     TABLE_SENTENCE_FUNCTION: "句类分布",
+    TABLE_SPEECH_ACT: "言语行为分布",
     TABLE_EMOTION: "情感分布",
     TABLE_INTERACTION_TYPE: "互动类型分布",
     TABLE_CONSENSUS_STATS: "共识统计",
@@ -57,6 +60,7 @@ CORE_FILENAMES = frozenset({
     TABLE_LEXICAL,
     TABLE_ORTHOGRAPHY,
     TABLE_SENTENCE_FUNCTION,
+    TABLE_SPEECH_ACT,
     TABLE_EMOTION,
     TABLE_INTERACTION_TYPE,
     TABLE_CONSENSUS_STATS,

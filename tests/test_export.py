@@ -373,7 +373,7 @@ class TestZhTwinReports:
         assert list(zh.columns[:3]) == ["分区", "冷热区", "弹幕数"]
         assert "正面" in zh.columns and "positive" not in zh.columns
         zh_keys = [k for k in reports if k.endswith("_zh")]
-        assert len(zh_keys) == 6 and all(os.path.exists(reports[k]) for k in zh_keys)
+        assert len(zh_keys) == 7 and all(os.path.exists(reports[k]) for k in zh_keys)
 
     def test_english_contract_names_unchanged(self, tmp_path):
         reporter = Reporter(output_dir=str(tmp_path))
